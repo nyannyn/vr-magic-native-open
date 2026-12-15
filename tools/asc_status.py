@@ -3,7 +3,7 @@
 Uses the App Store Connect API key (same one EAS uses). Prints build processing state,
 TestFlight groups and whether the account's own users are internal testers.
 With --fix: puts the newest valid build in the internal group, and adds the account's
-admin users as internal testers of that group (TestFlight then emails them an invite).
+admin users (not other team members) as internal testers of that group (TestFlight then emails them an invite).
 Emails are printed masked.
 """
 import json, os, sys, time, urllib.request, urllib.error
@@ -96,7 +96,8 @@ admins = []
 for u in users.get("data", []):
     a = u["attributes"]
     print(f"user {mask(a.get('username'))} roles={a.get('roles')} allApps={a.get('allAppsVisible')}")
-    admins.append(a)
+    if set(a.get("roles") or []) & {"ACCOUNT_HOLDER", "ADMIN"}:
+        admins.append(a)
 
 if not FIX:
     sys.exit(0)
