@@ -38,11 +38,10 @@ jobs:
           # 算式太複雜時 Xcode 會放棄型別推斷，這裡超過 150ms 就當錯誤，先抓出來
           xcrun -sdk iphoneos swiftc -typecheck -swift-version 5 -target arm64-apple-ios15.1 \
             -Xfrontend -warn-long-expression-type-checking=150 \
-            Game.swift Hud.swift HandTracker.swift 2>&1 | tee "$RUNNER_TEMP/tc.log"
+            $(ls *.swift | grep -v -e VrStageView -e VrStageModule) 2>&1 | tee "$RUNNER_TEMP/tc.log"
           test ${PIPESTATUS[0]} -eq 0
           if grep -q "type-check" "$RUNNER_TEMP/tc.log"; then echo "::error::有算式型別推斷太慢，請拆開"; exit 1; fi
       - name: Type-check the view (with a stand-in for Expo)
-        continue-on-error: true
         working-directory: modules/vr-stage/ios
         run: |
           mkdir -p "$RUNNER_TEMP/chk"
@@ -58,7 +57,50 @@ jobs:
           sed '/^import ExpoModulesCore/d' VrStageView.swift > "$RUNNER_TEMP/chk/VrStageView.swift"
           xcrun -sdk iphoneos swiftc -typecheck -swift-version 5 -target arm64-apple-ios15.1 \
             -Xfrontend -warn-long-expression-type-checking=150 \
-            Game.swift Hud.swift HandTracker.swift "$RUNNER_TEMP/chk/ExpoStub.swift" "$RUNNER_TEMP/chk/VrStageView.swift"
+            $(ls *.swift | grep -v -e VrStageView -e VrStageModule) "$RUNNER_TEMP/chk/ExpoStub.swift" "$RUNNER_TEMP/chk/VrStageView.swift"
+
+  # 不用手機也能看結果：在 GitHub 的 Mac 上用手勢照片跑真正的遊戲程式，存左右眼畫面和報告，
+  # 推到 ci-shots 分支給 Claude 看。測不到真相機、ARKit 平面和戴眼鏡的感覺。不擋打包。
+  visual-test:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get hand photos
+        run: |
+          mkdir -p "$RUNNER_TEMP/fx"
+          for n in gesture_recognizer/pointing_up.jpg gesture_recognizer/thumbs_down.jpg gesture_recognizer/victory.jpg hand_landmarker/woman_hands.jpg; do
+            curl -fsSL -o "$RUNNER_TEMP/fx/$(basename $n)" "https://storage.googleapis.com/mediapipe-tasks/$n"
+          done
+          ls -la "$RUNNER_TEMP/fx"
+      - name: Build the Mac test (Mac Catalyst, same Swift files as the app)
+        run: |
+          SDK=$(xcrun --sdk macosx --show-sdk-path)
+          cd modules/vr-stage/ios
+          xcrun swiftc -target "$(uname -m)-apple-ios15.1-macabi" -sdk "$SDK" \
+            -Fsystem "$SDK/System/iOSSupport/System/Library/Frameworks" \
+            -Xlinker -rpath -Xlinker /System/iOSSupport/System/Library/Frameworks \
+            -swift-version 5 \
+            Game.swift Hud.swift HandPose.swift HandAim.swift Recorder.swift LiveServer.swift LiveUploader.swift \
+            ../../../tools/visual-test/main.swift -o "$RUNNER_TEMP/visual-test"
+      - name: Run it
+        run: |
+          mkdir -p "$RUNNER_TEMP/shots"
+          "$RUNNER_TEMP/visual-test" "$RUNNER_TEMP/fx" "$RUNNER_TEMP/shots" 2>&1 | tee "$RUNNER_TEMP/shots/run.log"
+          test ${PIPESTATUS[0]} -eq 0
+      - name: Publish pictures to the ci-shots branch
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/shots"
+          cd "$RUNNER_TEMP/shots"
+          echo "${GITHUB_SHA}" > commit.txt
+          git init -q
+          git checkout -q -b ci-shots
+          git add -A
+          git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "visual test for ${GITHUB_SHA}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-shots
 
   testflight:
     needs: swift-check

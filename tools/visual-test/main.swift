@@ -1,0 +1,156 @@
+// Mac test of the real game code (built for Mac Catalyst on the GitHub Mac):
+// hand photos -> Apple Vision -> the same gesture and aim code as the app -> the game -> left and right eye pictures.
+// No camera and no ARKit here: the photo stands in for the camera picture and the phone sits still 1.5 m up.
+// Usage: visual-test <folder with photos> <output folder>
+import UIKit
+import SceneKit
+import Vision
+import simd
+
+let args = CommandLine.arguments
+let inDir = URL(fileURLWithPath: args.count > 1 ? args[1] : "fixtures")
+let outDir = URL(fileURLWithPath: args.count > 2 ? args[2] : "out")
+try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+var clockT = 1000.0
+Game.clock = { clockT }
+
+/// what each photo should cast; photos not listed only report what happened
+let expect: [String: String] = ["pointing_up": "laser", "thumbs_down": "fireball", "woman_hands": "shield", "victory": "none"]
+
+let fovY: Float = 60 // degrees, about an iPhone main camera in landscape
+let eyeGap: Float = 0.064
+let device = MTLCreateSystemDefaultDevice()
+print("Metal device:", device?.name ?? "none")
+
+struct Result: Codable {
+  var photo: String
+  var expected: String
+  var hands: [String]
+  var detectMs: Double
+  var laser: Int, fireball: Int, shield: Int, hit: Int
+  var beamOnAtShot: Bool
+  var aimFrom: [Float]?
+  var aimDir: [Float]?
+  var pass: Bool?
+  var picture: String
+}
+var results: [Result] = []
+
+func ray(_ p: CGPoint, aspect: Float, cam: simd_float4x4) -> simd_float3 {
+  let t = tan(fovY * .pi / 360)
+  let d = simd_float4((2 * Float(p.x) - 1) * t * aspect, (1 - 2 * Float(p.y)) * t, -1, 0)
+  return simd_normalize(simd_make_float3(cam * d))
+}
+
+let files = (try? FileManager.default.contentsOfDirectory(at: inDir, includingPropertiesForKeys: nil)) ?? []
+for file in files.filter({ ["jpg", "jpeg", "png"].contains($0.pathExtension.lowercased()) }).sorted(by: { $0.path < $1.path }) {
+  let name = file.deletingPathExtension().lastPathComponent
+  guard let ui = UIImage(contentsOfFile: file.path), let cg = ui.cgImage else { print("skip", name); continue }
+  let w = CGFloat(cg.width), h = CGFloat(cg.height)
+  let vh: CGFloat = 540, vw = (vh * w / h).rounded()
+  let aspect = Float(vw / vh)
+
+  // hands, timed like on the phone
+  let t0 = CFAbsoluteTimeGetCurrent()
+  let hands = HandDetector.detect(VNImageRequestHandler(cgImage: cg, orientation: .up, options: [:]),
+                                  request: HandDetector.makeRequest(), aspect: w / h)
+  let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
+
+  let game = Game()
+  let camNode = SCNNode()
+  camNode.camera = SCNCamera()
+  camNode.camera?.fieldOfView = CGFloat(fovY)
+  camNode.camera?.zNear = 0.01
+  camNode.simdPosition = simd_float3(0, 1.5, 0)
+  game.scene.rootNode.addChildNode(camNode)
+  game.scene.background.contents = cg
+  game.camera = camNode.simdWorldTransform
+  game.update(dt: 1 / 30)
+  game.placeTargetAhead()
+
+  let camM = camNode.simdWorldTransform
+  let intent = HandAim.intent(hands, forward: game.camForward) { p, depth in
+    game.camPos + ray(p, aspect: aspect, cam: camM) * depth
+  }
+
+  let renderer = SCNRenderer(device: device, options: nil)
+  renderer.scene = game.scene
+  renderer.overlaySKScene = game.hud.makeScene()
+  game.hud.layout(size: CGSize(width: vw, height: vh))
+
+  var left: UIImage?, right: UIImage?
+  var beamAtShot = false
+  for step in 1...45 { // 1.5 s at 30 frames a second
+    clockT += 1.0 / 30
+    game.hands(intent)
+    game.update(dt: 1 / 30)
+    if step == 18 { // 0.6 s: laser on, fireball on its way, shield up
+      beamAtShot = (game.debugState["beamOn"] as? Bool) ?? false
+      renderer.pointOfView = camNode
+      left = renderer.snapshot(atTime: 0, with: CGSize(width: vw, height: vh), antialiasingMode: .none)
+      let rightEye = SCNNode()
+      rightEye.camera = camNode.camera
+      var shift = matrix_identity_float4x4
+      shift.columns.3 = simd_float4(eyeGap, 0, 0, 1)
+      rightEye.simdTransform = camNode.simdWorldTransform * shift
+      game.scene.rootNode.addChildNode(rightEye)
+      renderer.pointOfView = rightEye
+      right = renderer.snapshot(atTime: 0, with: CGSize(width: vw, height: vh), antialiasingMode: .none)
+      rightEye.removeFromParentNode()
+    }
+  }
+
+  let counts = (game.debugState["counts"] as? [String: Int]) ?? [:]
+  let labels = hands.map(HandDetector.label)
+  let exp = expect[name] ?? "?"
+  var pass: Bool? = nil
+  switch exp {
+  case "laser": pass = (counts["laser"] ?? 0) > 0
+  case "fireball": pass = (counts["fireball"] ?? 0) > 0
+  case "shield": pass = (counts["shield"] ?? 0) > 0
+  case "none": pass = counts.values.reduce(0, +) == 0
+  default: pass = nil
+  }
+
+  // side by side, with the hand joints on the left eye
+  let size = CGSize(width: vw * 2 + 8, height: vh + 70)
+  let fmt = UIGraphicsImageRendererFormat()
+  fmt.scale = 1
+  let pic = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+    UIColor.black.setFill()
+    ctx.fill(CGRect(origin: .zero, size: size))
+    left?.draw(in: CGRect(x: 0, y: 0, width: vw, height: vh))
+    right?.draw(in: CGRect(x: vw + 8, y: 0, width: vw, height: vh))
+    let c = ctx.cgContext
+    for hand in hands {
+      let color: UIColor = hand.isPointing ? .systemPink : hand.isFist ? .systemOrange : hand.isOpenPalm ? .systemBlue : .white
+      c.setStrokeColor(color.cgColor); c.setFillColor(color.cgColor); c.setLineWidth(2)
+      let tv = { (p: CGPoint) in CGPoint(x: p.x * vw, y: p.y * vh) }
+      for chain in Recorder.bones {
+        let pts = chain.compactMap { hand.p($0) }.map(tv)
+        guard pts.count > 1 else { continue }
+        c.move(to: pts[0]); for p in pts.dropFirst() { c.addLine(to: p) }; c.strokePath()
+      }
+      for p in hand.pts.values.map(tv) { c.fillEllipse(in: CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6)) }
+    }
+    let line1 = "\(name)  expected: \(exp)  seen: \(labels.isEmpty ? "no hands" : labels.joined(separator: "+"))  \(String(format: "%.0f ms", ms))"
+    let line2 = "cast: laser \(counts["laser"] ?? 0)  fireball \(counts["fireball"] ?? 0)  shield \(counts["shield"] ?? 0)  hit \(counts["hit"] ?? 0)  beam at shot: \(beamAtShot)  \(pass == nil ? "" : pass! ? "PASS" : "FAIL")"
+    let font = UIFont.monospacedSystemFont(ofSize: 16, weight: .semibold)
+    (line1 as NSString).draw(at: CGPoint(x: 10, y: vh + 10), withAttributes: [.font: font, .foregroundColor: UIColor.white])
+    (line2 as NSString).draw(at: CGPoint(x: 10, y: vh + 38), withAttributes: [.font: font, .foregroundColor: pass == false ? UIColor.systemRed : UIColor.systemGreen])
+  }
+  let picName = "\(name).png"
+  try? pic.pngData()?.write(to: outDir.appendingPathComponent(picName))
+  let r3 = { (v: simd_float3) in [v.x, v.y, v.z].map { ($0 * 100).rounded() / 100 } }
+  results.append(Result(photo: name, expected: exp, hands: labels, detectMs: (ms * 10).rounded() / 10,
+                        laser: counts["laser"] ?? 0, fireball: counts["fireball"] ?? 0, shield: counts["shield"] ?? 0, hit: counts["hit"] ?? 0,
+                        beamOnAtShot: beamAtShot, aimFrom: intent.aim.map { r3($0.from) }, aimDir: intent.aim.map { r3($0.dir) },
+                        pass: pass, picture: picName))
+  print(name, "expected", exp, "hands", labels, "counts", counts, "pass", pass as Any)
+}
+
+let enc = JSONEncoder()
+enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+try? enc.encode(results).write(to: outDir.appendingPathComponent("report.json"))
+print("done:", results.count, "photos;", results.filter { $0.pass == false }.count, "failed")

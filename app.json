@@ -22,7 +22,10 @@
           "arkit"
         ],
         "UIStatusBarHidden": true,
-        "UIViewControllerBasedStatusBarAppearance": false
+        "UIViewControllerBasedStatusBarAppearance": false,
+        "NSLocalNetworkUsageDescription": "讓同一個 Wi-Fi 的電腦打開觀戰畫面，看到玩家視角。",
+        "UIFileSharingEnabled": true,
+        "LSSupportsOpeningDocumentsInPlace": true
       }
     },
     "plugins": [],

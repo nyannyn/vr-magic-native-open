@@ -26,6 +26,8 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   private var running = false
   private var autoPlaceAsked = false
   private lazy var ciContext = CIContext(options: [.cacheIntermediates: false])
+  private var recorder: Recorder?
+  private var lastHands: [Hand] = []
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -96,6 +98,15 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     onStatus(["status": status])
   }
 
+  /// tell the screen around the game where spectators can watch
+  private func emitLive() {
+    let ip = LiveServer.wifiAddress()
+    var o: [String: Any] = ["status": "live", "github": LiveUploader.token() != nil]
+    if let ip = ip { o["url"] = "http://\(ip):\(LiveServer.port)" }
+    onStatus(o)
+    recorder?.event("live", ["url": o["url"] ?? "沒有 Wi-Fi", "github": o["github"] ?? false])
+  }
+
   private func start() {
     if running { return }
     guard ARWorldTrackingConfiguration.isSupported else {
@@ -112,7 +123,9 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     l.add(to: .main, forMode: .common)
     link = l
     game.say("看著桌面或地板，點一下螢幕放練習靶", secs: 6)
+    recorder = Recorder()
     emit("ready")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.emitLive() }
   }
 
   private func stop() {
@@ -122,6 +135,8 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     link = nil
     left.session.pause()
     UIApplication.shared.isIdleTimerDisabled = false
+    recorder?.stop()
+    recorder = nil
   }
 
   private var orientation: UIInterfaceOrientation {
@@ -141,6 +156,18 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     }
     game.statsText = String(format: "%.0f fps｜手 %.0f 次/秒 %.0f ms", fps, hands.rate, hands.ms)
     game.update(dt: Float(dt))
+    if let rec = recorder {
+      var state = game.debugState
+      state["fps"] = Int(fps.rounded())
+      state["handRate"] = Int(hands.rate.rounded())
+      state["handMs"] = Int(hands.ms.rounded())
+      state["stereo"] = stereo
+      rec.maybeState(state, stats: game.statsText, now: t)
+      if rec.wantsShot(t), let frame = left.session.currentFrame {
+        let img = left.snapshot()
+        rec.shot(img, hands: lastHands, toView: { self.viewPoint($0, frame) }, state: state, stats: game.statsText, now: t)
+      }
+    }
   }
 
   // ---------- right eye: same camera, moved sideways ----------
@@ -170,7 +197,9 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   }
 
   func session(_ session: ARSession, didAdd anchors: [ARAnchor]) {
-    guard !game.targetPlaced, !autoPlaceAsked, anchors.contains(where: { $0 is ARPlaneAnchor }) else { return }
+    let planes = anchors.compactMap { $0 as? ARPlaneAnchor }
+    if !planes.isEmpty { recorder?.event("plane", ["count": planes.count, "y": planes.map { ($0.transform.columns.3.y * 100).rounded() / 100 }]) }
+    guard !game.targetPlaced, !autoPlaceAsked, !planes.isEmpty else { return }
     autoPlaceAsked = true
     // found a table or the floor: put the target there by itself if nobody taps
     DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
@@ -185,10 +214,12 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     } else {
       emit("空間追蹤出錯：\(error.localizedDescription)")
     }
+    recorder?.event("error", ["message": error.localizedDescription])
   }
 
   func sessionWasInterrupted(_ session: ARSession) {
     game.say("畫面暫停了", secs: 2)
+    recorder?.event("error", ["message": "AR session interrupted"])
   }
 
   // ---------- hands ----------
@@ -210,32 +241,11 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
 
   private func handleHands(_ found: [Hand]) {
     guard running, let frame = left.session.currentFrame else { return }
-    var intent = HandIntent()
-    if let h = found.first(where: { $0.isPointing }), let tip = h.p(.indexTip), let mcp = h.p(.indexMCP), let wrist = h.p(.wrist) {
-      // the picture is flat, so the finger's direction is estimated: a short finger in the picture points away from you
-      let a = h.aspect
-      let mid = h.p(.middleMCP) ?? mcp
-      let vx = (tip.x - mcp.x) * a, vy = tip.y - mcp.y
-      let len = hypot(vx, vy)
-      let palm = max(0.02, hypot((mid.x - wrist.x) * a, mid.y - wrist.y))
-      let flat = min(1, len / (palm * 0.85))
-      let ux = len > 0 ? vx / len : 0, uy = len > 0 ? vy / len : 0
-      let reach = flat * palm * 1.5
-      let ext = CGPoint(x: tip.x + ux * reach / a, y: tip.y + uy * reach)
-      let from = worldPoint(viewPoint(tip, frame), depth: 0.45)
-      let away = Float(sqrt(max(0, 1 - flat * flat)))
-      let to = worldPoint(viewPoint(ext, frame), depth: 0.6 + 1.2 * away)
-      var dir = simd_normalize(to - from)
-      let f = game.camForward
-      let ahead = simd_dot(dir, f)
-      if ahead < 0.25 { dir = simd_normalize(dir + f * (0.25 - ahead)) } // never back toward you
-      intent.aim = (from: from, dir: dir)
+    let intent = HandAim.intent(found, forward: game.camForward) { p, depth in
+      self.worldPoint(self.viewPoint(p, frame), depth: depth)
     }
-    if let h = found.first(where: { $0.isFist }) {
-      intent.fist = true
-      if let w = h.p(.middleMCP) ?? h.p(.wrist) { intent.fistAt = worldPoint(viewPoint(w, frame), depth: 0.45) }
-    }
-    intent.palm = found.contains(where: { $0.isOpenPalm })
+    lastHands = found
+    recorder?.note(hands: found, intent: intent)
     game.hands(intent)
   }
 
@@ -245,8 +255,10 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     if let q = left.raycastQuery(from: center, allowing: .estimatedPlane, alignment: .horizontal),
        let hit = left.session.raycast(q).first {
       game.placeTarget(at: simd_make_float3(hit.worldTransform.columns.3))
+      recorder?.event("target", ["on": "plane", "distance": (simd_distance(game.camPos, simd_make_float3(hit.worldTransform.columns.3)) * 100).rounded() / 100])
     } else {
       game.placeTargetAhead()
+      recorder?.event("target", ["on": "ahead"])
     }
   }
 
@@ -257,6 +269,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   @objc private func onHold(_ g: UILongPressGestureRecognizer) {
     guard g.state == .began else { return }
     stereo.toggle()
+    recorder?.event("stereo", ["on": stereo])
     game.say(stereo ? "左右眼模式（放進 VR 眼鏡）" : "單一畫面模式（不戴眼鏡測試）", secs: 2)
   }
 }

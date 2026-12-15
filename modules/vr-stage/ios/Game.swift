@@ -2,15 +2,6 @@ import SceneKit
 import UIKit
 import simd
 
-/// What the hands are doing in one camera picture, already turned into world positions by the view.
-struct HandIntent {
-  /// pointing index finger: from the fingertip, along the finger
-  var aim: (from: simd_float3, dir: simd_float3)?
-  var fist = false
-  var fistAt: simd_float3?
-  var palm = false
-}
-
 /// The game: practice target, spells, health and mana. All of it runs on the main thread.
 final class Game {
   let scene = SCNScene()
@@ -60,7 +51,21 @@ final class Game {
   private var fistT: Double = 0, fireCoolUntil: Double = 0, palmT: Double = 0
   private var hudT: Float = 0
 
-  static func now() -> Double { CACurrentMediaTime() }
+  /// the game's clock; the Mac test replaces it to step time by hand
+  static var clock: () -> Double = { CACurrentMediaTime() }
+  static func now() -> Double { clock() }
+
+  /// counts for test reports and the play log
+  private(set) var counts: [String: Int] = [:]
+  private func count(_ k: String) { counts[k, default: 0] += 1 }
+  /// a snapshot of the game for logs
+  var debugState: [String: Any] {
+    [
+      "hp": Int(hp.rounded()), "mp": Int(mp.rounded()), "targetHp": Int(targetHp.rounded()),
+      "targetPlaced": targetPlaced, "beamOn": beamOn, "shieldOn": Game.now() < shieldUntil,
+      "counts": counts, "message": Game.now() < msgUntil ? msg : "",
+    ]
+  }
 
   init() {
     warnOrb = Game.glow(UIColor(red: 1, green: 0.35, blue: 0.16, alpha: 1), size: 0.12)
@@ -224,6 +229,7 @@ final class Game {
 
   private func hitTarget(_ dmg: Float) {
     guard targetPlaced, targetAlive else { return }
+    count("hit")
     targetHp = max(0, targetHp - dmg)
     if targetHp <= 0 {
       targetAlive = false
@@ -279,6 +285,7 @@ final class Game {
   private func castFireball(from origin: simd_float3?) {
     if mp < Game.fireCost { say("魔力不夠（火球要 \(Int(Game.fireCost))）"); return }
     mp -= Game.fireCost
+    count("fireball")
     let color = UIColor(red: 1, green: 0.42, blue: 0.1, alpha: 1)
     let start = origin ?? (camPos + camForward * 0.4 - camUp * 0.15)
     let dir = camForward
@@ -347,6 +354,7 @@ final class Game {
     mp -= Game.shieldCost
     shieldUntil = t + Game.shieldSecs
     shieldCoolUntil = t + Game.shieldCooldown
+    count("shield")
     let blue = UIColor(red: 0.44, green: 0.66, blue: 1, alpha: 1)
     let disc = SCNNode(geometry: SCNCylinder(radius: 0.45, height: 0.002))
     disc.geometry?.materials = [Game.additive(blue, opacity: 0.22)]
@@ -391,6 +399,7 @@ final class Game {
     if mp < Game.laserStartCost { say("魔力不夠，雷射射不出來"); return }
     mp -= Game.laserStartCost
     beamOn = true
+    count("laser")
     beamTick = 0
     beamFrom = from
     beamDir = dir
