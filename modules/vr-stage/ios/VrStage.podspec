@@ -11,7 +11,7 @@ Pod::Spec.new do |s|
   s.swift_version  = '5.9'
 
   s.dependency 'ExpoModulesCore'
-  s.frameworks = 'ARKit', 'SceneKit', 'SpriteKit', 'Vision', 'CoreImage'
+  s.frameworks = 'ARKit', 'SceneKit', 'SpriteKit', 'Vision', 'CoreImage', 'AVFoundation', 'Photos'
 
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',

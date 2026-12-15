@@ -2,25 +2,39 @@ import UIKit
 import Vision
 import simd
 
-/// Spectator feed and play log: a flat picture of what the left eye sees with the hand joints drawn on,
-/// plus a line-per-event log (gestures, spells, fps, errors).
-/// The picture and log go to the Wi-Fi spectator page (LiveServer) several times a second and to the
-/// private GitHub repo (LiveUploader) every few seconds. The log is also saved under Documents/plays/<time>/.
+/// Records each play: a flat video of what the left eye sees with the hand joints drawn on,
+/// a line-per-event log (gestures, spells, fps, errors) and pictures of the key moments.
+/// While playing, the same pictures and log go to the Wi-Fi spectator page (LiveServer).
+/// At the end the video and picture sheets go to Photos, and everything stays in Documents/plays/<time>/.
 final class Recorder {
   let server = LiveServer()
-  let uploader = LiveUploader()
   private(set) var events: [[String: Any]] = []
   private var lastState: CFTimeInterval = 0
   let session: String
   let folder: URL
+  private let logURL: URL
   private let log: FileHandle?
   private let start = Date()
   private var lastShot: CFTimeInterval = 0
   private var lastGesture = ""
+  private var lastGestureKey: Double = -10
+  private var pendingKey: [String] = []
+  private var keys: [KeyShot] = []
+  private let video: PlayVideo
   private let io = DispatchQueue(label: "vrstage.recorder", qos: .utility)
-  /// pictures per second for the spectator page
-  static let shotEvery: CFTimeInterval = 0.25
+  private var stopped = false
+  /// pictures per second for the video and the spectator page
+  static let shotEvery: CFTimeInterval = 1.0 / 8
   static let shotWidth: CGFloat = 640
+  static let keyWidth: CGFloat = 360
+
+  /// how the last play was saved, for the screen after a play (any thread)
+  static var last: [String: Any] {
+    get { lastLock.lock(); defer { lastLock.unlock() }; return _last }
+    set { lastLock.lock(); _last = newValue; lastLock.unlock() }
+  }
+  private static var _last: [String: Any] = [:]
+  private static let lastLock = NSLock()
 
   init?() {
     let fm = FileManager.default
@@ -31,11 +45,13 @@ final class Recorder {
     session = f.string(from: Date())
     folder = plays.appendingPathComponent(session, isDirectory: true)
     do { try fm.createDirectory(at: folder, withIntermediateDirectories: true) } catch { return nil }
-    let logURL = folder.appendingPathComponent("log.jsonl")
+    logURL = folder.appendingPathComponent("log.jsonl")
     fm.createFile(atPath: logURL.path, contents: nil)
     log = try? FileHandle(forWritingTo: logURL)
+    video = PlayVideo(url: folder.appendingPathComponent("play.mp4"))
     Recorder.keepNewest(5, in: plays)
     server.start()
+    Recorder.last = ["state": "playing", "session": session]
     let d = UIDevice.current
     write(["type": "start", "device": d.model, "ios": d.systemVersion,
            "app": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "",
@@ -52,6 +68,7 @@ final class Recorder {
   private var t: Double { Date().timeIntervalSince(start) }
 
   func write(_ obj: [String: Any]) {
+    if stopped { return }
     var o = obj
     o["t"] = (t * 1000).rounded() / 1000
     guard JSONSerialization.isValidJSONObject(o),
@@ -68,6 +85,11 @@ final class Recorder {
     }
   }
 
+  /// the next picture is kept as a key moment with this caption
+  private func markKey(_ caption: String) {
+    if !pendingKey.contains(caption) { pendingKey.append(caption) }
+  }
+
   /// called with every hand result; logs only when the gesture changes
   func note(hands: [Hand], intent: HandIntent) {
     let g = hands.map(HandDetector.label).joined(separator: "+")
@@ -80,25 +102,32 @@ final class Recorder {
         o["aimDir"] = [a.dir.x, a.dir.y, a.dir.z].map { ($0 * 100).rounded() / 100 }
       }
       write(o)
+      // a hand that is there but not read as a spell is the moment most worth seeing
+      if now != "none", t - lastGestureKey >= 0.5 {
+        lastGestureKey = t
+        let labels = hands.map(HandDetector.label)
+        let unread = labels.allSatisfy { $0 == "other" }
+        markKey(unread ? "認不出手勢" : "手勢 \(now)")
+      }
     }
+  }
+
+  /// a spell went off or the target was hit
+  func cast(_ what: String) {
+    write(["type": "cast", "spell": what])
+    markKey(what == "hit" ? "命中" : "施放 \(what)")
   }
 
   func event(_ name: String, _ extra: [String: Any] = [:]) {
     var o = extra
     o["type"] = name
     write(o)
+    if name == "error" { markKey("錯誤") }
   }
 
   /// true when it is time for the next picture
   func wantsShot(_ now: CFTimeInterval) -> Bool {
-    if server.watched { return now - lastShot >= Recorder.shotEvery }
-    if uploader.enabled { return now - lastShot >= LiveUploader.every }
-    return false
-  }
-
-  func stop() {
-    write(["type": "stop"])
-    server.stop()
+    !stopped && (now - lastShot >= Recorder.shotEvery || (!pendingKey.isEmpty && now - lastShot >= 0.05))
   }
 
   /// once a second: fps and the game state into the log
@@ -108,53 +137,136 @@ final class Recorder {
     var o = state
     o["type"] = "state"
     o["stats"] = stats
-    o["live"] = uploader.enabled ? uploader.lastStatus : "未設定金鑰"
     write(o)
   }
 
-  /// make the spectator picture with the hand joints drawn on and send it out.
-  /// `toView` maps picture points into the snapshot's coordinates.
-  func shot(_ image: UIImage, hands: [Hand], toView: (CGPoint) -> CGPoint, state: [String: Any], stats: String, now: CFTimeInterval) {
+  /// one hand, already moved into the picture's coordinates
+  private struct Drawn {
+    let color: UIColor
+    let label: String
+    let chains: [[CGPoint]]
+    let points: [CGPoint]
+    let wrist: CGPoint?
+  }
+
+  /// take the picture of this moment: hand joints drawn on, then into the video, the spectator page
+  /// and, when something happened, the key moments. `toView` maps camera points into the picture.
+  func shot(_ image: UIImage, hands: [Hand], toView: (CGPoint) -> CGPoint, stats: String, now: CFTimeInterval) {
     lastShot = now
-    let k = min(1, Recorder.shotWidth / max(1, image.size.width))
+    let drawn = hands.map { h -> Drawn in
+      let color: UIColor = h.isPointing ? .systemPink : h.isFist ? .systemOrange : h.isOpenPalm ? .systemBlue : .white
+      return Drawn(color: color, label: HandDetector.label(h),
+                   chains: Recorder.bones.map { $0.compactMap { h.p($0) }.map(toView) },
+                   points: h.pts.values.map(toView), wrist: h.p(.wrist).map(toView))
+    }
+    let caption = pendingKey.joined(separator: "、")
+    pendingKey.removeAll()
+    let when = t
+    let watched = server.watched
+    let logData = watched ? ((try? JSONSerialization.data(withJSONObject: Array(events.suffix(300)))) ?? Data("[]".utf8)) : nil
+    io.async { [weak self] in
+      guard let self = self else { return }
+      let marked = Recorder.mark(image, drawn, stats: stats)
+      if let cg = marked.cgImage { self.video.append(cg, at: now, width: Recorder.shotWidth) }
+      if watched { self.server.update(frame: marked.jpegData(compressionQuality: 0.55), log: logData ?? Data("[]".utf8)) }
+      if !caption.isEmpty, let small = Recorder.shrink(marked, width: Recorder.keyWidth).jpegData(compressionQuality: 0.7) {
+        self.keys.append(KeyShot(t: when, caption: caption, jpeg: small))
+        if self.keys.count > 400 { self.keys.removeFirst() }
+      }
+    }
+  }
+
+  private static func mark(_ image: UIImage, _ hands: [Drawn], stats: String) -> UIImage {
+    let k = min(1, shotWidth / max(1, image.size.width))
     let size = CGSize(width: (image.size.width * k).rounded(), height: (image.size.height * k).rounded())
     let fmt = UIGraphicsImageRendererFormat()
     fmt.scale = 1
-    let marked = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+    return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
       image.draw(in: CGRect(origin: .zero, size: size))
       let c = ctx.cgContext
       c.scaleBy(x: k, y: k)
       for h in hands {
-        let color: UIColor = h.isPointing ? .systemPink : h.isFist ? .systemOrange : h.isOpenPalm ? .systemBlue : .white
-        c.setStrokeColor(color.cgColor)
-        c.setFillColor(color.cgColor)
+        c.setStrokeColor(h.color.cgColor)
+        c.setFillColor(h.color.cgColor)
         c.setLineWidth(3 / k)
-        for chain in Recorder.bones {
-          let pts = chain.compactMap { h.p($0) }.map(toView)
-          guard pts.count > 1 else { continue }
+        for pts in h.chains where pts.count > 1 {
           c.move(to: pts[0])
           for p in pts.dropFirst() { c.addLine(to: p) }
           c.strokePath()
         }
         let r = 4 / k
-        for p in h.pts.values.map(toView) { c.fillEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)) }
-        if let w = h.p(.wrist) {
-          let p = toView(w)
-          (HandDetector.label(h) as NSString).draw(at: CGPoint(x: p.x + 8 / k, y: p.y + 8 / k), withAttributes: [
-            .font: UIFont.boldSystemFont(ofSize: 22 / k), .foregroundColor: color])
+        for p in h.points { c.fillEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)) }
+        if let p = h.wrist {
+          (h.label as NSString).draw(at: CGPoint(x: p.x + 8 / k, y: p.y + 8 / k), withAttributes: [
+            .font: UIFont.boldSystemFont(ofSize: 22 / k), .foregroundColor: h.color])
         }
       }
       c.scaleBy(x: 1 / k, y: 1 / k)
       (stats as NSString).draw(at: CGPoint(x: 8, y: size.height - 26), withAttributes: [
         .font: UIFont.monospacedSystemFont(ofSize: 15, weight: .semibold), .foregroundColor: UIColor.yellow])
     }
-    let jpeg = marked.jpegData(compressionQuality: 0.55)
-    let log = (try? JSONSerialization.data(withJSONObject: Array(events.suffix(300)))) ?? Data("[]".utf8)
-    server.update(frame: jpeg, log: log)
-    var st = state
-    st["stats"] = stats
-    st["hands"] = hands.map(HandDetector.label)
-    uploader.maybeSend(frame: jpeg, log: events, state: st, session: session, now: now)
+  }
+
+  private static func shrink(_ image: UIImage, width: CGFloat) -> UIImage {
+    let k = min(1, width / max(1, image.size.width))
+    let size = CGSize(width: (image.size.width * k).rounded(), height: (image.size.height * k).rounded())
+    let fmt = UIGraphicsImageRendererFormat()
+    fmt.scale = 1
+    return UIGraphicsImageRenderer(size: size, format: fmt).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
+  }
+
+  /// end of the play: close the video, make the key moment sheets and the readable log, save to Photos
+  func stop() {
+    if stopped { return }
+    write(["type": "stop", "seconds": (t * 10).rounded() / 10])
+    stopped = true
+    server.stop()
+    let seconds = t
+    Recorder.last = ["state": "saving", "session": session]
+    let app = UIApplication.shared
+    var bg = UIBackgroundTaskIdentifier.invalid
+    bg = app.beginBackgroundTask(withName: "save play") { app.endBackgroundTask(bg) }
+    let folder = self.folder, session = self.session
+    io.async { [self] in
+      try? log?.synchronize()
+      try? log?.close()
+      video.finish { [self] hasVideo in
+        io.async { [self] in
+          let picked = PlayPack.pick(keys)
+          let sheets = PlayPack.sheets(picked, title: "VR 魔法對戰 \(session)")
+          var sheetURLs: [URL] = []
+          for (i, s) in sheets.enumerated() {
+            let u = folder.appendingPathComponent("moments-\(i + 1).jpg")
+            if let d = s.jpegData(compressionQuality: 0.8), (try? d.write(to: u)) != nil { sheetURLs.append(u) }
+          }
+          let textURL = folder.appendingPathComponent("log-\(session).txt")
+          if let d = try? Data(contentsOf: logURL) {
+            try? PlayPack.text(fromJSONL: d).data(using: .utf8)?.write(to: textURL)
+          }
+          let videoURL = hasVideo ? video.url : nil
+          var info: [String: Any] = [
+            "state": "done", "session": session, "seconds": Int(seconds.rounded()),
+            "frames": video.frames, "moments": picked.count, "sheets": sheetURLs.count,
+            "folder": folder.path, "video": hasVideo ? "有" : "沒有（\(video.failed ?? "沒拍到畫面")）",
+          ]
+          PlayPack.saveToPhotos(video: videoURL, images: sheetURLs) { result in
+            info["photos"] = result
+            DispatchQueue.main.async {
+              Recorder.last = info
+              app.endBackgroundTask(bg)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /// files to hand over through the share sheet: the key moment sheets and the readable log
+  static func packFiles(_ folder: URL) -> [URL] {
+    let fm = FileManager.default
+    let all = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+    return all.filter { $0.lastPathComponent.hasPrefix("moments-") || $0.pathExtension == "txt" }
+      .sorted { $0.lastPathComponent < $1.lastPathComponent }
   }
 
   static let bones: [[Hand.Joint]] = [

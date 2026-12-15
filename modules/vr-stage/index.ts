@@ -2,7 +2,7 @@
 import { requireNativeModule, requireNativeView } from 'expo';
 import type { ViewProps } from 'react-native';
 
-export type VrStageStatus = { status: string; url?: string; github?: boolean };
+export type VrStageStatus = { status: string; url?: string };
 
 export type VrStageProps = ViewProps & {
   /** true：左右眼兩個畫面（放進 VR 眼鏡）；false：一個畫面（不戴眼鏡測試） */
@@ -12,11 +12,25 @@ export type VrStageProps = ViewProps & {
 
 export const VrStage = requireNativeView<VrStageProps>('VrStage');
 
+/** 上一局怎麼存的：state 是 playing / saving / done */
+export type LastPlay = {
+  state?: 'playing' | 'saving' | 'done';
+  session?: string;
+  seconds?: number;
+  frames?: number;
+  moments?: number;
+  sheets?: number;
+  video?: string;
+  photos?: string;
+  folder?: string;
+};
+
 type VrStageNative = {
-  /** 觀戰網址（同一個 Wi-Fi）和 GitHub 即時上傳是否開著 */
-  liveInfo(): { url?: string; github: boolean };
-  /** 存 GitHub 金鑰到手機的鑰匙圈；空字串＝刪除 */
-  setLiveToken(token: string): boolean;
+  /** 觀戰網址（同一個 Wi-Fi） */
+  liveInfo(): { url?: string };
+  lastPlay(): LastPlay;
+  /** 打開分享：關鍵畫面總表和文字 log */
+  shareLastPlay(): Promise<boolean>;
 };
 
 export const VrStageModule = requireNativeModule<VrStageNative>('VrStage');

@@ -37,6 +37,12 @@ struct Result: Codable {
 }
 var results: [Result] = []
 
+// the play video and key moment sheets, made by the same code as the app's play recording
+let video = PlayVideo(url: outDir.appendingPathComponent("play.mp4"))
+var videoT = 0.0
+var keyShots: [KeyShot] = []
+var logLines: [String] = []
+
 func ray(_ p: CGPoint, aspect: Float, cam: simd_float4x4) -> simd_float3 {
   let t = tan(fovY * .pi / 360)
   let d = simd_float4((2 * Float(p.x) - 1) * t * aspect, (1 - 2 * Float(p.y)) * t, -1, 0)
@@ -85,6 +91,17 @@ for file in files.filter({ ["jpg", "jpeg", "png"].contains($0.pathExtension.lowe
     clockT += 1.0 / 30
     game.hands(intent)
     game.update(dt: 1 / 30)
+    if step % 3 == 0 { // 10 pictures a second into the video, like the phone's 8
+      renderer.pointOfView = camNode
+      let frame = renderer.snapshot(atTime: 0, with: CGSize(width: vw, height: vh), antialiasingMode: .none)
+      videoT += 0.1
+      if let fc = frame.cgImage { video.append(fc, at: videoT, width: Recorder.shotWidth) }
+      if step == 18, let j = frame.jpegData(compressionQuality: 0.7) {
+        let counts = (game.debugState["counts"] as? [String: Int]) ?? [:]
+        let cast = counts.filter { $0.value > 0 }.keys.sorted().joined(separator: "+")
+        keyShots.append(KeyShot(t: videoT, caption: cast.isEmpty ? "認不出手勢 \(name)" : "施放 \(cast)", jpeg: j))
+      }
+    }
     if step == 18 { // 0.6 s: laser on, fireball on its way, shield up
       beamAtShot = (game.debugState["beamOn"] as? Bool) ?? false
       renderer.pointOfView = camNode
@@ -149,6 +166,23 @@ for file in files.filter({ ["jpg", "jpeg", "png"].contains($0.pathExtension.lowe
                         pass: pass, picture: picName))
   print(name, "expected", exp, "hands", labels, "counts", counts, "pass", pass as Any)
 }
+
+// close the video, make the sheets and the readable log, and check them
+let sem = DispatchSemaphore(value: 0)
+var videoOK = false
+video.finish { ok in videoOK = ok; sem.signal() }
+sem.wait()
+let sheets = PlayPack.sheets(PlayPack.pick(keyShots), title: "visual test")
+for (i, s) in sheets.enumerated() { try? s.jpegData(compressionQuality: 0.8)?.write(to: outDir.appendingPathComponent("moments-\(i + 1).jpg")) }
+let sampleLog = results.map { r -> String in
+  let o: [String: Any] = ["t": 1.5, "type": "gesture", "hands": r.hands.joined(separator: "+"), "aimDir": r.aimDir ?? []]
+  return String(data: (try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys])) ?? Data(), encoding: .utf8) ?? ""
+}.joined(separator: "\n")
+let readable = PlayPack.text(fromJSONL: Data(sampleLog.utf8))
+try? readable.write(to: outDir.appendingPathComponent("log.txt"), atomically: true, encoding: .utf8)
+print("video ok:", videoOK, "frames:", video.frames, "failed:", video.failed ?? "-", "sheets:", sheets.count)
+print(readable)
+if !videoOK || video.frames < 10 || sheets.isEmpty { print("FAIL: play recording"); exit(1) }
 
 let enc = JSONEncoder()
 enc.outputFormatting = [.prettyPrinted, .sortedKeys]

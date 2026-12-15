@@ -57,7 +57,12 @@ final class Game {
 
   /// counts for test reports and the play log
   private(set) var counts: [String: Int] = [:]
-  private func count(_ k: String) { counts[k, default: 0] += 1 }
+  /// told about every spell cast and every hit, for the play log and its key pictures
+  var onCount: ((String) -> Void)?
+  private func count(_ k: String) {
+    counts[k, default: 0] += 1
+    onCount?(k)
+  }
   /// a snapshot of the game for logs
   var debugState: [String: Any] {
     [

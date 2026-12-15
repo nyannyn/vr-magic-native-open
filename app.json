@@ -25,7 +25,8 @@
         "UIViewControllerBasedStatusBarAppearance": false,
         "NSLocalNetworkUsageDescription": "讓同一個 Wi-Fi 的電腦打開觀戰畫面，看到玩家視角。",
         "UIFileSharingEnabled": true,
-        "LSSupportsOpeningDocumentsInPlace": true
+        "LSSupportsOpeningDocumentsInPlace": true,
+        "NSPhotoLibraryAddUsageDescription": "每局結束時把玩家視角的錄影和關鍵畫面存到照片。"
       }
     },
     "plugins": [],

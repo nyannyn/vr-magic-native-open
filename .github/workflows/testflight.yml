@@ -5,7 +5,7 @@
 name: TestFlight
 
 on:
-  # 推到 main 就自動檢查 Swift、打包並上傳 TestFlight（只改說明文件不會觸發）
+  # 推到 main 就自動檢查 Swift；App 有改才打包並上傳 TestFlight（只改說明文件不會觸發）
   push:
     branches: [main]
     paths-ignore: ["**.md"]
@@ -26,6 +26,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # 只有 App 本身改了才打包（只改測試工具或這個檔案就只跑檢查），省 EAS 的編譯次數
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      app: ${{ steps.diff.outputs.app }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        run: |
+          before="${{ github.event.before }}"
+          if [ "${{ github.event_name }}" != "push" ] || ! git cat-file -e "$before^{commit}" 2>/dev/null; then
+            echo "app=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          app=$(git diff --name-only "$before" "${{ github.sha }}" | grep -vE '^(tools/|\.github/)|\.md$' || true)
+          echo "changed app files:"; echo "$app"
+          if [ -n "$app" ]; then echo "app=true" >> "$GITHUB_OUTPUT"; else echo "app=false" >> "$GITHUB_OUTPUT"; fi
+
   # 先在 GitHub 的 Mac 上檢查 Swift 有沒有寫錯（約 2 分鐘），錯了就不浪費 EAS 的編譯次數
   swift-check:
     runs-on: macos-latest
@@ -83,7 +102,7 @@ jobs:
             -Fsystem "$SDK/System/iOSSupport/System/Library/Frameworks" \
             -Xlinker -rpath -Xlinker /System/iOSSupport/System/Library/Frameworks \
             -swift-version 5 \
-            Game.swift Hud.swift HandPose.swift HandAim.swift Recorder.swift LiveServer.swift LiveUploader.swift \
+            Game.swift Hud.swift HandPose.swift HandAim.swift Recorder.swift LiveServer.swift PlayVideo.swift PlayPack.swift \
             ../../../tools/visual-test/main.swift -o "$RUNNER_TEMP/visual-test"
       - name: Run it
         run: |
@@ -103,7 +122,8 @@ jobs:
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-shots
 
   testflight:
-    needs: swift-check
+    needs: [swift-check, changes]
+    if: ${{ needs.changes.outputs.app == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:

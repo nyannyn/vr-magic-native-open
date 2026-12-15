@@ -72,7 +72,16 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     addGestureRecognizer(hold)
 
     hands.onHands = { [weak self] found in self?.handleHands(found) }
+    game.onCount = { [weak self] what in self?.recorder?.cast(what) }
+
+    // leaving the app ends the play, so its video is closed and saved; coming back starts a new one
+    let nc = NotificationCenter.default
+    nc.addObserver(self, selector: #selector(appLeft), name: UIApplication.willResignActiveNotification, object: nil)
+    nc.addObserver(self, selector: #selector(appBack), name: UIApplication.didBecomeActiveNotification, object: nil)
   }
+
+  @objc private func appLeft() { stop() }
+  @objc private func appBack() { if window != nil { start() } }
 
   override func layoutSubviews() {
     super.layoutSubviews()
@@ -101,10 +110,10 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   /// tell the screen around the game where spectators can watch
   private func emitLive() {
     let ip = LiveServer.wifiAddress()
-    var o: [String: Any] = ["status": "live", "github": LiveUploader.token() != nil]
+    var o: [String: Any] = ["status": "live"]
     if let ip = ip { o["url"] = "http://\(ip):\(LiveServer.port)" }
     onStatus(o)
-    recorder?.event("live", ["url": o["url"] ?? "沒有 Wi-Fi", "github": o["github"] ?? false])
+    recorder?.event("live", ["url": o["url"] ?? "沒有 Wi-Fi"])
   }
 
   private func start() {
@@ -165,7 +174,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
       rec.maybeState(state, stats: game.statsText, now: t)
       if rec.wantsShot(t), let frame = left.session.currentFrame {
         let img = left.snapshot()
-        rec.shot(img, hands: lastHands, toView: { self.viewPoint($0, frame) }, state: state, stats: game.statsText, now: t)
+        rec.shot(img, hands: lastHands, toView: { self.viewPoint($0, frame) }, stats: game.statsText, now: t)
       }
     }
   }
