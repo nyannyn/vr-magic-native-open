@@ -1,10 +1,14 @@
 # 打包並上傳 TestFlight：EAS Build（Expo 的雲端 Mac）＋ EAS Submit ＋ App Store Connect API key。
-# 跟 emonono_poc 同一套。只在手動按下 Run workflow 時才跑，省 EAS 的編譯次數。
+# 跟 emonono_poc 同一套。打包只在手動按下 Run workflow 時才跑，省 EAS 的編譯次數。
 # 需要兩個 repo secrets：EXPO_TOKEN、ASC_KEY_P8_BASE64（.p8 金鑰檔轉 base64）。
 # 金鑰 ID、Issuer ID、Team ID 不是祕密，寫在 eas.json 和下面。
 name: TestFlight
 
 on:
+  # 每次推程式碼只跑 Swift 檢查（免費，不用 EAS）
+  push:
+    branches: [main]
+    paths: ["modules/**", ".github/workflows/**"]
   workflow_dispatch:
     inputs:
       lane:
@@ -48,6 +52,7 @@ jobs:
 
   testflight:
     needs: swift-check
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
