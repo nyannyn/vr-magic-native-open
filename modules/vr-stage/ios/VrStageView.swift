@@ -4,6 +4,7 @@ import SceneKit
 import CoreImage
 import UIKit
 import simd
+import CoreMotion
 
 /// The whole VR screen: ARKit follows the phone in the room, the left eye is an ARSCNView
 /// (camera picture + 3D), the right eye is a second SceneKit view of the same scene from 6.4 cm to the right.
@@ -12,7 +13,14 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   let onStatus = EventDispatcher()
 
   var stereo = true { didSet { setNeedsLayout() } }
-  private let eyeGap: Float = 0.064
+  /// the 眼鏡設定 screen: grid and red cross on, no play recording
+  var calibrate = false {
+    didSet {
+      guard calibrate != oldValue else { return }
+      applyLens()
+      if calibrate { game.say("放進眼鏡看：兩個紅十字要合成一個，格線要直", secs: 30) }
+    }
+  }
 
   private let left = ARSCNView(frame: .zero)
   private let right = SCNView(frame: .zero, options: nil)
@@ -41,6 +49,30 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   private var rendererChecked = false, rendererFailed = false
   private var lat = Latency()
   private var maxTickGap: Double = 0
+  private var startT: CFTimeInterval = 0
+
+  // ---------- lens pass (LensFix) and head turn (HeadPredict) ----------
+  private var lens = LensSettings.load()
+  private var techError: String?
+  private let head = HeadPredict()
+  private let motion = CMMotionManager()
+  private let motionQueue: OperationQueue = {
+    let q = OperationQueue()
+    q.maxConcurrentOperationCount = 1
+    q.qualityOfService = .userInteractive
+    return q
+  }()
+  /// iPhone screens are 460 pixels per inch; used to turn the lens gap in mm into points
+  static let screenPpi: CGFloat = 460
+  /// how long after SceneKit starts drawing a picture the screen shows it
+  static let showAhead = 0.022
+  // set on the main thread, read on SceneKit's drawing threads
+  private let lensLock = NSLock()
+  private var lensOn = false, predictOn = false, gridOn = false
+  private var eyeGapNow: Float = 0.063
+  private var liveTech: [Int: SCNTechnique] = [:]
+  private var warpN = 0, warpMiss = 0, warpDeg = 0.0, warpDegMax = 0.0, warpAge = 0.0
+  private var tan = SIMD2<Float>(0, 0)
   /// time between pictures of each eye, written on SceneKit's drawing thread
   private let eyeLock = NSLock()
   private var eyeLast: [Int: CFTimeInterval] = [:], eyeMaxGap: [Int: Double] = [:]
@@ -73,9 +105,6 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     left.rendersContinuously = true
     left.antialiasingMode = .none
     left.preferredFramesPerSecond = 60
-    // two eyes at the screen's full 3x is twice the pixels of the whole screen; 2x looks the same in the lenses
-    let scale = min(UIScreen.main.scale, 2)
-    left.contentScaleFactor = scale
 
     rightBackground.contentMode = .scaleAspectFill
     rightBackground.clipsToBounds = true
@@ -87,7 +116,6 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     right.rendersContinuously = true
     right.antialiasingMode = .none
     right.preferredFramesPerSecond = 60
-    right.contentScaleFactor = scale
     right.backgroundColor = .clear
     right.isOpaque = false
     rightEye.camera = SCNCamera()
@@ -116,6 +144,64 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     let nc = NotificationCenter.default
     nc.addObserver(self, selector: #selector(appLeft), name: UIApplication.willResignActiveNotification, object: nil)
     nc.addObserver(self, selector: #selector(appBack), name: UIApplication.didBecomeActiveNotification, object: nil)
+    nc.addObserver(self, selector: #selector(lensChanged), name: LensSettings.changed, object: nil)
+    applyLens()
+  }
+
+  @objc private func lensChanged() {
+    lens = LensSettings.load()
+    applyLens()
+    recorder?.event("lens", lensLog)
+  }
+
+  private var pointsPerMm: CGFloat { VrStageView.screenPpi / UIScreen.main.nativeScale / 25.4 }
+
+  private var lensLog: [String: Any] {
+    var o = lens.dict
+    o["on"] = liveTech.count == 2
+    o["scale"] = left.contentScaleFactor
+    o["pointsPerMm"] = (pointsPerMm * 100).rounded() / 100
+    o["eye"] = [Int(left.bounds.width), Int(left.bounds.height)]
+    if let e = techError { o["error"] = e }
+    return o
+  }
+
+  /// resolution, lens pass and its numbers for each eye; the lens pass is only used with two eyes
+  private func applyLens() {
+    let scale = lens.native ? UIScreen.main.nativeScale : min(UIScreen.main.scale, 2)
+    if left.contentScaleFactor != scale {
+      left.contentScaleFactor = scale
+      right.contentScaleFactor = scale
+    }
+    var live: [Int: SCNTechnique] = [:]
+    if stereo && left.bounds.width > 0 && techError == nil {
+      for (i, view) in [(0, left as SCNView), (1, right)] {
+        if view.technique == nil {
+          let (t, e) = LensFix.makeTechnique(device: view.device ?? left.device)
+          if let t = t { view.technique = t } else {
+            techError = e ?? "lens pass"
+            recorder?.event("error", ["message": "lens pass: \(techError ?? "")"])
+          }
+        }
+        // the view keeps its own copy: change that one
+        if let t = view.technique {
+          LensFix.set(t, LensUniforms.make(lens, eye: i, viewSize: view.bounds.size, screenWidth: bounds.width, pointsPerMm: pointsPerMm))
+          live[i] = t
+        }
+      }
+    }
+    if live.count < 2 {
+      live = [:]
+      if left.technique != nil { left.technique = nil }
+      if right.technique != nil { right.technique = nil }
+    }
+    lensLock.lock()
+    liveTech = live
+    lensOn = !live.isEmpty
+    predictOn = lensOn && lens.predict
+    gridOn = calibrate
+    eyeGapNow = lens.gapMm / 1000
+    lensLock.unlock()
   }
 
   @objc private func appLeft() { stop() }
@@ -134,6 +220,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     }
     rightBackground.frame = right.frame
     game.hud.layout(size: left.bounds.size)
+    applyLens()
   }
 
   override func didMoveToWindow() {
@@ -166,11 +253,24 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     cfg.worldAlignment = .gravity
     left.session.run(cfg, options: [.resetTracking, .removeExistingAnchors])
     UIApplication.shared.isIdleTimerDisabled = true
+    if motion.isDeviceMotionAvailable {
+      motion.deviceMotionUpdateInterval = 1.0 / 200
+      let head = self.head
+      motion.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: motionQueue) { m, _ in
+        guard let m = m else { return }
+        let q = m.attitude.quaternion
+        head.add(t: m.timestamp, q: simd_quatd(ix: q.x, iy: q.y, iz: q.z, r: q.w))
+      }
+    }
     let l = CADisplayLink(target: self, selector: #selector(tick(_:)))
     l.add(to: .main, forMode: .common)
     link = l
-    game.say("看著桌面或地板，點一下螢幕放練習靶", secs: 6)
-    recorder = Recorder()
+    startT = CACurrentMediaTime()
+    if calibrate {
+      game.say("放進眼鏡看：兩個紅十字要合成一個，格線要直", secs: 30)
+    } else {
+      game.say("看著桌面或地板，點一下螢幕放練習靶", secs: 6)
+    }
     emit("ready")
     DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.emitLive() }
   }
@@ -181,6 +281,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     link?.invalidate()
     link = nil
     left.session.pause()
+    motion.stopDeviceMotionUpdates()
     UIApplication.shared.isIdleTimerDisabled = false
     recorder?.stop()
     recorder = nil
@@ -209,6 +310,11 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
       game.statsText = String(format: "%.0f fps｜手 %.0f 次/秒 %.0f ms", fps, hs.rate, hs.ms)
     }
     if running { takeHands() }
+    // the 眼鏡設定 screen records nothing; its flag may arrive just after the view starts
+    if running, recorder == nil, !calibrate, t - startT > 0.3 {
+      recorder = Recorder()
+      recorder?.event("lens", lensLog)
+    }
     let want = stereo && game.scene.background.contents == nil
     if rightBackground.isHidden == want { rightBackground.isHidden = !want }
     bgLock.lock(); wantRightBg = want; flipRightBg = orientation == .landscapeLeft; bgLock.unlock()
@@ -236,6 +342,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
         state["rightEyeMaxGapMs"] = ((eyeMaxGap[1] ?? 0) * 10).rounded() / 10
         eyeMaxGap = [:]
         eyeLock.unlock()
+        for (k, v) in takeWarpStats() { state[k] = v }
         rec.writeState(state, stats: game.statsText, now: t)
       }
       if rec.wantsShot(t), let frame = left.session.currentFrame {
@@ -315,14 +422,70 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     eyeLock.unlock()
     guard eye == 1, let pov = left.pointOfView else { return }
     if let cam = pov.camera, rightEye.camera !== cam { rightEye.camera = cam }
+    lensLock.lock(); let gap = eyeGapNow; lensLock.unlock()
     var shift = matrix_identity_float4x4
-    shift.columns.3 = simd_float4(eyeGap, 0, 0, 1)
+    shift.columns.3 = simd_float4(gap, 0, 0, 1)
     rightEye.simdWorldTransform = pov.simdWorldTransform * shift
+  }
+
+  /// Just before each eye is drawn: turn its picture by the head turn since the camera took it (when the gyro's
+  /// axes have been matched to ARKit's), and pass the lens of the camera and the grid flag to the lens pass.
+  func renderer(_ renderer: SCNSceneRenderer, willRenderScene scene: SCNScene, atTime time: TimeInterval) {
+    let eye = (renderer as AnyObject) === right ? 1 : 0
+    lensLock.lock()
+    let tech = liveTech[eye], predict = predictOn, grid = gridOn
+    lensLock.unlock()
+    guard let t = tech, let pov = renderer.pointOfView else { return }
+    var tn = SIMD2<Float>(0.5, 0.5)
+    if let p = pov.camera?.projectionTransform, p.m11 > 0.1, p.m22 > 0.1 { tn = SIMD2<Float>(1 / Float(p.m11), 1 / Float(p.m22)) }
+    var r: simd_float3x3?
+    if predict {
+      let w = pov.simdWorldTransform
+      let rot = simd_double3x3(columns: (simd_double3(simd_normalize(simd_make_float3(w.columns.0))),
+                                         simd_double3(simd_normalize(simd_make_float3(w.columns.1))),
+                                         simd_double3(simd_normalize(simd_make_float3(w.columns.2)))))
+      let got = head.turn(pov: rot, show: CACurrentMediaTime() + VrStageView.showAhead)
+      r = got?.r
+      lensLock.lock()
+      if eye == 0 {
+        if let g = got {
+          warpN += 1; warpDeg += g.deg; warpDegMax = max(warpDegMax, g.deg); warpAge += g.ageMs
+        } else {
+          warpMiss += 1
+        }
+      }
+      tan = tn
+      lensLock.unlock()
+    }
+    LensFix.turn(t, r, tan: tn, grid: grid)
+  }
+
+  /// the head turn numbers of the last second, for the play log
+  private func takeWarpStats() -> [String: Any] {
+    lensLock.lock()
+    defer { warpN = 0; warpMiss = 0; warpDeg = 0; warpDegMax = 0; warpAge = 0; lensLock.unlock() }
+    var o: [String: Any] = ["lensOn": lensOn, "predictOn": predictOn]
+    guard predictOn else { return o }
+    let r = { (v: Double) in (v * 100).rounded() / 100 }
+    o["warpUsed"] = warpN
+    o["warpMissed"] = warpMiss
+    if warpN > 0 {
+      o["warpDeg"] = r(warpDeg / Double(warpN))
+      o["warpDegMax"] = r(warpDegMax)
+      o["pictureAgeMs"] = (warpAge / Double(warpN)).rounded()
+    }
+    o["tan"] = [r(Double(tan.x)), r(Double(tan.y))]
+    for (k, v) in head.report { o[k] = v }
+    return o
   }
 
   // ---------- camera pictures (ARKit's own queue, not the main thread) ----------
   func session(_ session: ARSession, didUpdate frame: ARFrame) {
     hands.process(frame)
+    let c = frame.camera.transform
+    head.frameSeen(t: frame.timestamp, cam: simd_double3x3(columns: (simd_double3(simd_make_float3(c.columns.0)),
+                                                                     simd_double3(simd_make_float3(c.columns.1)),
+                                                                     simd_double3(simd_make_float3(c.columns.2)))))
     // ARSCNView normally draws the camera picture as the scene background, which the right eye shares.
     // If it does not on this phone, the picture behind the right eye is converted here, one at a time;
     // a new one is skipped while the last is busy. Whether it is needed is decided on the main thread.

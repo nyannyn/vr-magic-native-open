@@ -17,6 +17,23 @@ public class VrStageModule: Module {
       Recorder.last
     }
 
+    // the cardboard box settings saved on the phone (lens gap, bend, colour, size, resolution, head turn)
+    Function("lensSettings") { () -> [String: Any] in
+      LensSettings.load().dict
+    }
+
+    Function("setLensSettings") { (values: [String: Any]) -> [String: Any] in
+      let s = LensSettings(dict: values)
+      DispatchQueue.main.async { s.save() }
+      return s.dict
+    }
+
+    Function("resetLensSettings") { () -> [String: Any] in
+      let s = LensSettings()
+      DispatchQueue.main.async { s.save() }
+      return s.dict
+    }
+
     // open the share sheet with the last play's key moment sheets and readable log
     AsyncFunction("shareLastPlay") { (promise: Promise) in
       guard let path = Recorder.last["folder"] as? String else { promise.resolve(false); return }
@@ -36,6 +53,11 @@ public class VrStageModule: Module {
 
       Prop("stereo") { (view: VrStageView, stereo: Bool) in
         view.stereo = stereo
+      }
+
+      // the 眼鏡設定 screen: grid and red cross, no recording
+      Prop("calibrate") { (view: VrStageView, on: Bool) in
+        view.calibrate = on
       }
     }
   }

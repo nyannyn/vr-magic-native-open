@@ -250,6 +250,154 @@ do {
   if abs(mid.x - 955.0 / 1920) > 0.002 || abs(mid.y - 722.0 / 1440) > 0.002 { aimProblems.append("camera math: ahead is not the picture centre") }
   if up.y >= mid.y { aimProblems.append("camera math: a point above shows lower in the picture") }
 }
+
+// the lens pass: draw a smooth colour ramp as the camera picture, once plain and once through the lens pass,
+// and check every pixel against the same bend, colour spread and head turn worked out here on the CPU
+do {
+  let pw = 256, ph = 256
+  var px = [UInt8](repeating: 255, count: pw * ph * 4)
+  for y in 0..<ph { for x in 0..<pw {
+    let i = (y * pw + x) * 4
+    px[i] = UInt8(x * 255 / (pw - 1)); px[i + 1] = UInt8(y * 255 / (ph - 1)); px[i + 2] = UInt8((x + y) * 255 / (pw + ph - 2))
+  } }
+  let ramp = px.withUnsafeMutableBytes { b -> CGImage? in
+    CGContext(data: b.baseAddress, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: pw * 4,
+              space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
+  }
+  let scene = SCNScene()
+  scene.background.contents = ramp
+  let cam = SCNNode(); cam.camera = SCNCamera(); scene.rootNode.addChildNode(cam)
+  let r = SCNRenderer(device: device, options: nil)
+  r.scene = scene; r.pointOfView = cam
+  let size = CGSize(width: 220, height: 200)
+  func pixels(_ img: UIImage) -> (w: Int, h: Int, p: [UInt8]) {
+    guard let cg = img.cgImage else { return (0, 0, []) }
+    let w = cg.width, h = cg.height
+    var out = [UInt8](repeating: 0, count: w * h * 4)
+    out.withUnsafeMutableBytes { b in
+      CGContext(data: b.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?
+        .draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+    }
+    return (w, h, out)
+  }
+  let plainImg = r.snapshot(atTime: 0, with: size, antialiasingMode: .none)
+  let plain = pixels(plainImg)
+  let (made, why) = LensFix.makeTechnique(device: device)
+  if let t0 = made, plain.w > 0 {
+    r.technique = t0
+    let t = r.technique ?? t0 // the renderer keeps its own copy
+    var ls = LensSettings(); ls.distort = 0.8; ls.chroma = 1.5; ls.zoom = 1.1
+    let u = LensUniforms.make(ls, eye: 0, viewSize: size, screenWidth: size.width * 2, pointsPerMm: 3.04)
+    LensFix.set(t, u)
+    let turnR = simd_float3x3(simd_quatf(angle: 3 * .pi / 180, axis: simd_normalize(simd_float3(0.3, 1, 0.1))))
+    let tan = SIMD2<Float>(0.55, 0.5)
+    LensFix.turn(t, turnR, tan: tan, grid: false)
+    let bentImg = r.snapshot(atTime: 0, with: size, antialiasingMode: .none)
+    try? plainImg.pngData()?.write(to: outDir.appendingPathComponent("lens-plain.png"))
+    try? bentImg.pngData()?.write(to: outDir.appendingPathComponent("lens-bent.png"))
+    let bent = pixels(bentImg)
+    func plainAt(_ p: SIMD2<Float>, _ c: Int) -> Float {
+      let x = min(Float(plain.w) - 1.001, max(0, p.x * Float(plain.w) - 0.5)), y = min(Float(plain.h) - 1.001, max(0, p.y * Float(plain.h) - 0.5))
+      let x0 = Int(x), y0 = Int(y), fx = x - Float(x0), fy = y - Float(y0)
+      func v(_ xx: Int, _ yy: Int) -> Float { Float(plain.p[(yy * plain.w + xx) * 4 + c]) }
+      return (v(x0, y0) * (1 - fx) + v(x0 + 1, y0) * fx) * (1 - fy) + (v(x0, y0 + 1) * (1 - fx) + v(x0 + 1, y0 + 1) * fx) * fy
+    }
+    var n = 0, bad = 0, errSum: Float = 0, worst: Float = 0
+    for j in stride(from: 3, to: bent.h - 3, by: 7) { for i in stride(from: 3, to: bent.w - 3, by: 7) {
+      let uv = SIMD2<Float>((Float(i) + 0.5) / Float(bent.w), (Float(j) + 0.5) / Float(bent.h))
+      let src = u.source(uv)
+      for c in 0..<2 { // red and green
+        guard let s0 = src[c == 0 ? 0 : 1], let s = LensUniforms.turn(s0, turnR, tan: tan) else { continue }
+        // stay away from the picture edge, where one pixel of difference flips between colour and black
+        if s.x < 0.02 || s.y < 0.02 || s.x > 0.98 || s.y > 0.98 { continue }
+        let got = Float(bent.p[(j * bent.w + i) * 4 + c])
+        let want = plainAt(s, c)
+        let e = abs(got - want)
+        n += 1; errSum += e; worst = max(worst, e); if e > 8 { bad += 1 }
+      }
+    } }
+    let mean = n > 0 ? errSum / Float(n) : 999
+    print(String(format: "lens pass: %d pixels checked, mean off %.2f of 255, worst %.0f, %d off by more than 8", n, mean, worst, bad))
+    if n < 100 || mean > 3 || Float(bad) > Float(n) * 0.03 { aimProblems.append(String(format: "lens pass does not match the CPU math (mean %.1f, %d bad of %d)", mean, bad, n)) }
+    // the corner is outside the lens: black
+    let corner = Array(bent.p[0..<3])
+    if corner.contains(where: { $0 > 20 }) { aimProblems.append("lens pass: corner is not black \(corner)") }
+    // the grid's red cross sits on the lens centre
+    LensFix.turn(t, nil, tan: tan, grid: true)
+    let gridImg = r.snapshot(atTime: 0, with: size, antialiasingMode: .none)
+    try? gridImg.pngData()?.write(to: outDir.appendingPathComponent("lens-grid.png"))
+    let g = pixels(gridImg)
+    let cx = Int(u.a.x * Float(g.w)), cy = g.h / 2
+    var red = false
+    for dy in -2...2 { for dx in -2...2 {
+      let k = ((cy + dy) * g.w + cx + dx) * 4
+      if g.p[k] > 200 && g.p[k + 1] < 80 { red = true }
+    } }
+    print("lens pass: red cross at the lens centre:", red, "centre x", cx, "of", g.w)
+    if !red { aimProblems.append("lens pass: no red cross at the lens centre") }
+  } else {
+    aimProblems.append("lens pass could not be made: \(why ?? "?")")
+  }
+}
+
+// head turn: a made-up head turning on a wobbly path, the gyro read 200 times a second and the camera 60 times,
+// under two different gyro conventions; the warp must match the true turn up to when the picture is shown
+do {
+  func rz(_ deg: Double) -> simd_double3x3 {
+    let k = deg * .pi / 180
+    return simd_double3x3(rows: [simd_double3(cos(k), -sin(k), 0), simd_double3(sin(k), cos(k), 0), simd_double3(0, 0, 1)])
+  }
+  let base = simd_double3x3(rows: [simd_double3(0, -1, 0), simd_double3(1, 0, 0), simd_double3(0, 0, 1)])
+  for (name, inverse, axes, screen) in [("phone to room", false, base, matrix_identity_double3x3),
+                                         ("room to phone, other axes", true, rz(180) * base, rz(180))] {
+    let hp = HeadPredict()
+    let world = simd_double3x3(simd_quatd(angle: 0.7, axis: simd_normalize(simd_double3(0.2, 1, 0.3))))
+    var q = simd_quatd(angle: 0.3, axis: simd_double3(1, 0, 0))
+    var t = 100.0
+    let dt = 0.005
+    func omega(_ t: Double) -> simd_double3 { // rad/s in the phone's axes
+      simd_double3(0.8 * sin(1.3 * t), 1.6 * sin(0.9 * t + 1), 0.4 * cos(2.1 * t))
+    }
+    func camOf(_ q: simd_quatd) -> simd_double3x3 { world * simd_double3x3(q) * axes.transpose }
+    var nextFrame = t
+    var errs: [Double] = [], turns: [Double] = []
+    var pending: [(t: Double, q: simd_quatd)] = []
+    while t < 104 {
+      let w = omega(t)
+      if simd_length(w) > 0 { q = simd_normalize(q * simd_quatd(angle: simd_length(w) * dt, axis: simd_normalize(w))) }
+      t += dt
+      hp.add(t: t, q: inverse ? q.inverse : q)
+      if t >= nextFrame {
+        nextFrame += 1.0 / 60
+        hp.frameSeen(t: t, cam: camOf(q))
+        pending.append((t, q))
+      }
+      // drawing: the picture taken 30 ms ago is drawn now and shown 22 ms later
+      if let f = pending.first, t - f.t >= 0.03 {
+        pending.removeFirst()
+        if t > 101.5 {
+          let pov = camOf(f.q) * screen
+          let show = t + 0.022
+          if let got = hp.turn(pov: pov, show: show) {
+            // the true head at the moment it is shown
+            var qt = q, tt = t
+            while tt < show { let w = omega(tt); qt = simd_normalize(qt * simd_quatd(angle: simd_length(w) * dt, axis: simd_normalize(w))); tt += dt }
+            let truth = pov.transpose * (camOf(qt) * screen)
+            let g = simd_double3x3(columns: (simd_double3(got.r[0]), simd_double3(got.r[1]), simd_double3(got.r[2])))
+            errs.append(HeadPredict.angle(truth.transpose * g) * 180 / .pi)
+            turns.append(HeadPredict.angle(truth) * 180 / .pi)
+          }
+        }
+      }
+    }
+    let meanErr = errs.isEmpty ? 99 : errs.reduce(0, +) / Double(errs.count)
+    let meanTurn = turns.isEmpty ? 0 : turns.reduce(0, +) / Double(turns.count)
+    print(String(format: "head turn (%@): %d pictures, head turned %.2f° on average before shown, left over after the warp %.3f°, %@",
+                 name, errs.count, meanTurn, meanErr, "\(hp.report)"))
+    if errs.count < 100 || meanErr > meanTurn * 0.15 { aimProblems.append("head turn (\(name)): warp off by \(meanErr)° of \(meanTurn)°") }
+  }
+}
 if !aimProblems.isEmpty { print("FAIL: aim"); aimProblems.forEach { print("  ", $0) } }
 
 // close the video, make the sheets and the readable log, and check them

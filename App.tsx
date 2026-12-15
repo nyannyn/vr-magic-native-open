@@ -4,9 +4,19 @@
 import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import { VrStage, VrStageModule, type LastPlay } from './modules/vr-stage';
+import { VrStage, VrStageModule, type LastPlay, type LensSettings } from './modules/vr-stage';
 
-type Screen = 'menu' | 'play' | 'after';
+type Screen = 'menu' | 'play' | 'after' | 'lens';
+
+const LENS_DEFAULT: LensSettings = { gapMm: 63, distort: 0.5, chroma: 0.5, zoom: 1, native: true, predict: true };
+
+function readLens(): LensSettings {
+  try {
+    return VrStageModule.lensSettings();
+  } catch {
+    return LENS_DEFAULT;
+  }
+}
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>('menu');
@@ -14,6 +24,31 @@ export default function App() {
   const [url, setUrl] = useState<string | undefined>();
   const [last, setLast] = useState<LastPlay>({});
   const [note, setNote] = useState('');
+  const [lens, setLens] = useState<LensSettings>(LENS_DEFAULT);
+
+  useEffect(() => {
+    if (screen === 'lens') setLens(readLens());
+  }, [screen]);
+
+  const saveLens = (next: LensSettings) => {
+    setLens(next);
+    try {
+      setLens(VrStageModule.setLensSettings(next));
+    } catch {
+      // 舊版原生模組沒有這個功能
+    }
+  };
+  const step = (k: 'gapMm' | 'distort' | 'chroma' | 'zoom', d: number) => {
+    const v = Math.round((lens[k] + d) * 100) / 100;
+    saveLens({ ...lens, [k]: v });
+  };
+  const resetLens = () => {
+    try {
+      setLens(VrStageModule.resetLensSettings());
+    } catch {
+      setLens(LENS_DEFAULT);
+    }
+  };
 
   useEffect(() => {
     try {
@@ -67,6 +102,43 @@ export default function App() {
     );
   }
 
+  if (screen === 'lens') {
+    const row = (label: string, value: string, k: 'gapMm' | 'distort' | 'chroma' | 'zoom', d: number) => (
+      <View style={styles.lensItem} key={k}>
+        <Text style={styles.lensLabel}>{label}</Text>
+        <Pressable style={styles.lensBtn} onPress={() => step(k, -d)}><Text style={styles.lensBtnText}>−</Text></Pressable>
+        <Text style={styles.lensValue}>{value}</Text>
+        <Pressable style={styles.lensBtn} onPress={() => step(k, d)}><Text style={styles.lensBtnText}>＋</Text></Pressable>
+      </View>
+    );
+    const toggle = (label: string, on: boolean, flip: () => void) => (
+      <Pressable style={[styles.lensToggle, on && styles.lensToggleOn]} onPress={flip} key={label}>
+        <Text style={styles.lensBtnText}>{label}：{on ? '開' : '關'}</Text>
+      </Pressable>
+    );
+    return (
+      <View style={styles.root}>
+        <StatusBar hidden />
+        <VrStage style={styles.root} stereo calibrate onStatus={() => {}} />
+        <View style={styles.lensPanel}>
+          <View style={styles.lensRow}>
+            {row('鏡片間距', `${lens.gapMm.toFixed(0)} mm`, 'gapMm', 1)}
+            {row('變形修正', lens.distort.toFixed(1), 'distort', 0.1)}
+            {row('色差修正', lens.chroma.toFixed(1), 'chroma', 0.1)}
+            {row('畫面大小', lens.zoom.toFixed(2), 'zoom', 0.05)}
+          </View>
+          <View style={styles.lensRow}>
+            {toggle('原生解析度', lens.native, () => saveLens({ ...lens, native: !lens.native }))}
+            {toggle('轉頭補償', lens.predict, () => saveLens({ ...lens, predict: !lens.predict }))}
+            <Pressable style={styles.lensToggle} onPress={resetLens}><Text style={styles.lensBtnText}>重設</Text></Pressable>
+            <Pressable style={[styles.lensToggle, styles.lensDone]} onPress={() => setScreen('menu')}><Text style={styles.lensBtnText}>完成</Text></Pressable>
+          </View>
+          <Text style={styles.lensHint}>放進眼鏡看：兩個紅十字合成一個就是間距對了；格線變彎就調變形，邊緣有彩邊就調色差。拿出來改完再放回去看。</Text>
+        </View>
+      </View>
+    );
+  }
+
   if (screen === 'after') {
     const done = last.state === 'done';
     return (
@@ -105,6 +177,9 @@ export default function App() {
       <Pressable style={styles.start} onPress={() => setScreen('play')}>
         <Text style={styles.startText}>開始</Text>
       </Pressable>
+      <Pressable style={styles.again} onPress={() => setScreen('lens')}>
+        <Text style={styles.smallText}>眼鏡設定（間距、變形、色差）</Text>
+      </Pressable>
       <Text style={styles.hint}>開始後：點螢幕放練習靶，長按切換雙眼／單眼，左上角「結束」存這一局。</Text>
     </View>
   );
@@ -126,4 +201,15 @@ const styles = StyleSheet.create({
   status: { position: 'absolute', top: 20, left: 80, right: 80, color: '#ffd36b', fontSize: 16, textAlign: 'center' },
   end: { position: 'absolute', top: 10, left: 10, paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8, backgroundColor: 'rgba(0,0,0,0.45)' },
   endText: { color: 'rgba(255,255,255,0.8)', fontSize: 15 },
+  lensPanel: { position: 'absolute', left: 8, right: 8, bottom: 6, padding: 6, borderRadius: 10, backgroundColor: 'rgba(0,0,0,0.6)' },
+  lensRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
+  lensItem: { flexDirection: 'row', alignItems: 'center' },
+  lensLabel: { color: '#cfd8e8', fontSize: 13, marginRight: 4 },
+  lensValue: { color: '#ffd36b', fontSize: 14, fontWeight: '700', minWidth: 52, textAlign: 'center' },
+  lensBtn: { width: 34, height: 30, borderRadius: 6, backgroundColor: '#232a38', alignItems: 'center', justifyContent: 'center' },
+  lensBtnText: { color: '#fff', fontSize: 15 },
+  lensToggle: { paddingVertical: 6, paddingHorizontal: 12, borderRadius: 6, backgroundColor: '#232a38' },
+  lensToggleOn: { backgroundColor: '#2f6b46' },
+  lensDone: { backgroundColor: '#ff3b5c' },
+  lensHint: { color: '#9fb0c8', fontSize: 12 },
 });
