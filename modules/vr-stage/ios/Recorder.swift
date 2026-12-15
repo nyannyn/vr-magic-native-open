@@ -166,7 +166,7 @@ final class Recorder {
   func shot(_ image: UIImage, viewSize: CGSize, hands: [Hand], toView: (CGPoint) -> CGPoint, stats: String, now: CFTimeInterval) {
     lastShot = now
     let sx = image.size.width / max(1, viewSize.width), sy = image.size.height / max(1, viewSize.height)
-    let toPic = { (p: CGPoint) -> CGPoint in
+    func toPic(_ p: CGPoint) -> CGPoint {
       let v = toView(p)
       return CGPoint(x: v.x * sx, y: v.y * sy)
     }

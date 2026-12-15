@@ -51,11 +51,12 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      # -emit-sil also runs the checks that come after type checking (closures that escape, etc.)
       - name: Type-check the game code
         working-directory: modules/vr-stage/ios
         run: |
           # 算式太複雜時 Xcode 會放棄型別推斷，這裡超過 150ms 就當錯誤，先抓出來
-          xcrun -sdk iphoneos swiftc -typecheck -swift-version 5 -target arm64-apple-ios15.1 \
+          xcrun -sdk iphoneos swiftc -wmo -emit-sil -o /dev/null -swift-version 5 -target arm64-apple-ios15.1 \
             -Xfrontend -warn-long-expression-type-checking=150 \
             $(ls *.swift | grep -v -e VrStageView -e VrStageModule) 2>&1 | tee "$RUNNER_TEMP/tc.log"
           test ${PIPESTATUS[0]} -eq 0
@@ -74,7 +75,7 @@ jobs:
           }
           SWIFT
           sed '/^import ExpoModulesCore/d' VrStageView.swift > "$RUNNER_TEMP/chk/VrStageView.swift"
-          xcrun -sdk iphoneos swiftc -typecheck -swift-version 5 -target arm64-apple-ios15.1 \
+          xcrun -sdk iphoneos swiftc -wmo -emit-sil -o /dev/null -swift-version 5 -target arm64-apple-ios15.1 \
             -Xfrontend -warn-long-expression-type-checking=150 \
             $(ls *.swift | grep -v -e VrStageView -e VrStageModule) "$RUNNER_TEMP/chk/ExpoStub.swift" "$RUNNER_TEMP/chk/VrStageView.swift"
 
