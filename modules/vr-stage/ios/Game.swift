@@ -252,7 +252,8 @@ final class Game {
     }
     if charging {
       warnOrb.isHidden = false
-      let k = Float(0.4 + 2.2 * (1 - max(0, left) / 2))
+      let remain: Double = max(0.0, left) / 2.0
+      let k = Float(0.4 + 2.2 * (1.0 - remain))
       warnOrb.scale = SCNVector3(k, k, k)
       faceRings[1].diffuse.contents = sin(Game.now() * 20) > 0 ? UIColor.red : UIColor(red: 0.85, green: 0.27, blue: 0.17, alpha: 1)
     }

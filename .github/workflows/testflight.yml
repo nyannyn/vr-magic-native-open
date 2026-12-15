@@ -35,8 +35,12 @@ jobs:
       - name: Type-check the game code
         working-directory: modules/vr-stage/ios
         run: |
+          # 算式太複雜時 Xcode 會放棄型別推斷，這裡超過 150ms 就當錯誤，先抓出來
           xcrun -sdk iphoneos swiftc -typecheck -swift-version 5 -target arm64-apple-ios15.1 \
-            Game.swift Hud.swift HandTracker.swift
+            -Xfrontend -warn-long-expression-type-checking=150 \
+            Game.swift Hud.swift HandTracker.swift 2>&1 | tee "$RUNNER_TEMP/tc.log"
+          test ${PIPESTATUS[0]} -eq 0
+          if grep -q "type-check" "$RUNNER_TEMP/tc.log"; then echo "::error::有算式型別推斷太慢，請拆開"; exit 1; fi
       - name: Type-check the view (with a stand-in for Expo)
         continue-on-error: true
         working-directory: modules/vr-stage/ios
@@ -53,6 +57,7 @@ jobs:
           SWIFT
           sed '/^import ExpoModulesCore/d' VrStageView.swift > "$RUNNER_TEMP/chk/VrStageView.swift"
           xcrun -sdk iphoneos swiftc -typecheck -swift-version 5 -target arm64-apple-ios15.1 \
+            -Xfrontend -warn-long-expression-type-checking=150 \
             Game.swift Hud.swift HandTracker.swift "$RUNNER_TEMP/chk/ExpoStub.swift" "$RUNNER_TEMP/chk/VrStageView.swift"
 
   testflight:
