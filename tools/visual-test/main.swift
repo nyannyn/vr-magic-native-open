@@ -76,9 +76,23 @@ for file in files.filter({ ["jpg", "jpeg", "png"].contains($0.pathExtension.lowe
   game.placeTargetAhead()
 
   let camM = camNode.simdWorldTransform
-  let intent = HandAim.intent(hands, forward: game.camForward) { p, depth in
-    game.camPos + ray(p, aspect: aspect, cam: camM) * depth
+  let worldAt = { (p: CGPoint, depth: Float) -> simd_float3 in game.camPos + ray(p, aspect: aspect, cam: camM) * depth }
+  // world point -> picture point (0...1, top left); the test camera looks straight down -z
+  let project = { (w: simd_float3) -> CGPoint in
+    let v = simd_make_float3(camM.inverse * simd_float4(w, 1))
+    let t = tan(fovY * .pi / 360)
+    return CGPoint(x: CGFloat((v.x / -v.z / (t * aspect) + 1) / 2), y: CGFloat((1 - v.y / -v.z / t) / 2))
   }
+  // a pointing hand: stand the target where the finger points on screen, 1.6 m away, like a player aiming at it
+  if let h = hands.first(where: { $0.isPointing }), let tip = h.p(.indexTip), let mcp = h.p(.indexMCP) {
+    let dx = (tip.x - mcp.x), dy = tip.y - mcp.y
+    let l = max(0.001, hypot(dx * CGFloat(aspect), dy))
+    let aimPic = CGPoint(x: tip.x + dx / l * 0.12, y: tip.y + dy / l * 0.12)
+    game.placeTarget(at: worldAt(aimPic, 1.6) - simd_float3(0, 0.3, 0))
+  }
+  let target = game.aimTarget.map { (pic: project($0), world: $0) }
+  let intent = HandAim.intent(hands, forward: game.camForward, target: target, world: worldAt)
+  print(name, "target on screen", target.map { "\($0.pic)" } ?? "-", "locked on", intent.lockedOn)
 
   let renderer = SCNRenderer(device: device, options: nil)
   renderer.scene = game.scene
@@ -123,8 +137,9 @@ for file in files.filter({ ["jpg", "jpeg", "png"].contains($0.pathExtension.lowe
   let exp = expect[name] ?? "?"
   var pass: Bool? = nil
   switch exp {
-  case "laser": pass = (counts["laser"] ?? 0) > 0
-  case "fireball": pass = (counts["fireball"] ?? 0) > 0
+  // a spell now has to reach the target too, not only go off
+  case "laser": pass = (counts["laser"] ?? 0) > 0 && (counts["hit"] ?? 0) > 0
+  case "fireball": pass = (counts["fireball"] ?? 0) > 0 && (counts["hit"] ?? 0) > 0
   case "shield": pass = (counts["shield"] ?? 0) > 0
   case "none": pass = counts.values.reduce(0, +) == 0
   default: pass = nil
@@ -188,3 +203,4 @@ let enc = JSONEncoder()
 enc.outputFormatting = [.prettyPrinted, .sortedKeys]
 try? enc.encode(results).write(to: outDir.appendingPathComponent("report.json"))
 print("done:", results.count, "photos;", results.filter { $0.pass == false }.count, "failed")
+if results.contains(where: { $0.pass == false }) { exit(1) }

@@ -28,6 +28,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   private lazy var ciContext = CIContext(options: [.cacheIntermediates: false])
   private var recorder: Recorder?
   private var lastHands: [Hand] = []
+  private var lastStats: CFTimeInterval = 0
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -41,6 +42,9 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     left.rendersContinuously = true
     left.antialiasingMode = .none
     left.preferredFramesPerSecond = 60
+    // two eyes at the screen's full 3x is twice the pixels of the whole screen; 2x looks the same in the lenses
+    let scale = min(UIScreen.main.scale, 2)
+    left.contentScaleFactor = scale
 
     rightBackground.contentMode = .scaleAspectFill
     rightBackground.clipsToBounds = true
@@ -52,6 +56,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     right.rendersContinuously = true
     right.antialiasingMode = .none
     right.preferredFramesPerSecond = 60
+    right.contentScaleFactor = scale
     right.backgroundColor = .clear
     right.isOpaque = false
     rightEye.camera = SCNCamera()
@@ -163,7 +168,10 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     } else if let frame = left.session.currentFrame {
       game.camera = frame.camera.transform
     }
-    game.statsText = String(format: "%.0f fps｜手 %.0f 次/秒 %.0f ms", fps, hands.rate, hands.ms)
+    if t - lastStats >= 0.5 { // the text is redrawn when it changes, so change it twice a second
+      lastStats = t
+      game.statsText = String(format: "%.0f fps｜手 %.0f 次/秒 %.0f ms", fps, hands.rate, hands.ms)
+    }
     game.update(dt: Float(dt))
     if let rec = recorder {
       var state = game.debugState
@@ -174,7 +182,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
       rec.maybeState(state, stats: game.statsText, now: t)
       if rec.wantsShot(t), let frame = left.session.currentFrame {
         let img = left.snapshot()
-        rec.shot(img, hands: lastHands, toView: { self.viewPoint($0, frame) }, stats: game.statsText, now: t)
+        rec.shot(img, viewSize: left.bounds.size, hands: lastHands, toView: { self.viewPoint($0, frame) }, stats: game.statsText, now: t)
       }
     }
   }
@@ -239,6 +247,16 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     return CGPoint(x: n.x * size.width, y: n.y * size.height)
   }
 
+  /// a world point -> camera picture point (0...1, top left), or nil when it is behind you
+  private func picturePoint(_ w: simd_float3, _ frame: ARFrame) -> CGPoint? {
+    let v = left.projectPoint(SCNVector3(w.x, w.y, w.z))
+    guard v.z > 0, v.z < 1 else { return nil }
+    let size = left.bounds.size
+    guard size.width > 0, size.height > 0 else { return nil }
+    let n = CGPoint(x: CGFloat(v.x) / size.width, y: CGFloat(v.y) / size.height)
+    return n.applying(frame.displayTransform(for: orientation, viewportSize: size).inverted())
+  }
+
   /// the point `depth` meters from the camera, seen at a spot of the left eye view
   private func worldPoint(_ vp: CGPoint, depth: Float) -> simd_float3 {
     let a = left.unprojectPoint(SCNVector3(Float(vp.x), Float(vp.y), 0))
@@ -250,7 +268,9 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
 
   private func handleHands(_ found: [Hand]) {
     guard running, let frame = left.session.currentFrame else { return }
-    let intent = HandAim.intent(found, forward: game.camForward) { p, depth in
+    var target: (pic: CGPoint, world: simd_float3)?
+    if let tc = game.aimTarget, let pic = picturePoint(tc, frame) { target = (pic, tc) }
+    let intent = HandAim.intent(found, forward: game.camForward, target: target) { p, depth in
       self.worldPoint(self.viewPoint(p, frame), depth: depth)
     }
     lastHands = found

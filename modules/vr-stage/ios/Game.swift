@@ -74,7 +74,7 @@ final class Game {
 
   init() {
     warnOrb = Game.glow(UIColor(red: 1, green: 0.35, blue: 0.16, alpha: 1), size: 0.12)
-    beamHit = Game.glow(UIColor(red: 1, green: 0.23, blue: 0.36, alpha: 1), size: 0.3)
+    beamHit = Game.glow(UIColor(red: 1, green: 0.23, blue: 0.36, alpha: 1), size: 0.2)
     scene.rootNode.addChildNode(rig)
     buildTarget()
     buildBeam()
@@ -192,7 +192,7 @@ final class Game {
       n.position = SCNVector3(0, 0, Float(i) * 0.0015)
       face.addChildNode(n)
     }
-    let halo = Game.glow(UIColor(red: 1, green: 0.7, blue: 0.28, alpha: 1), size: 0.32)
+    let halo = Game.glow(UIColor(red: 1, green: 0.7, blue: 0.28, alpha: 1), size: 0.26)
     halo.position = SCNVector3(0, 0, -0.01)
     face.addChildNode(halo)
     warnOrb.position = SCNVector3(0, 0, 0.06)
@@ -204,6 +204,8 @@ final class Game {
   }
 
   var targetCenter: simd_float3 { face.simdWorldPosition }
+  /// where to aim, when there is a target standing
+  var aimTarget: simd_float3? { targetPlaced && targetAlive ? targetCenter : nil }
 
   /// put the target on a surface point, never closer than 1 m
   func placeTarget(at point: simd_float3) {
@@ -283,7 +285,7 @@ final class Game {
     let core = SCNNode(geometry: SCNSphere(radius: 0.05))
     core.geometry?.materials = [Game.flat(UIColor(red: 1, green: 0.95, blue: 0.75, alpha: 1))]
     n.addChildNode(core)
-    n.addChildNode(Game.glow(color, size: 0.35))
+    n.addChildNode(Game.glow(color, size: 0.2))
     return n
   }
 
@@ -293,7 +295,12 @@ final class Game {
     count("fireball")
     let color = UIColor(red: 1, green: 0.42, blue: 0.1, alpha: 1)
     let start = origin ?? (camPos + camForward * 0.4 - camUp * 0.15)
-    let dir = camForward
+    // thrown forward; if the target is roughly ahead (within 35 degrees) it flies to the target
+    var dir = camForward
+    if let tc = aimTarget {
+      let toT = simd_normalize(tc - start)
+      if simd_dot(toT, camForward) > cos(Float(35) * .pi / 180) { dir = toT }
+    }
     let node = fireballNode(color)
     node.simdPosition = start
     var gone: Float = 0
@@ -304,7 +311,7 @@ final class Game {
       let step = Game.fireSpeed * dt
       gone += step
       node.simdPosition += dir * step
-      if self.targetPlaced && self.targetAlive && simd_distance(node.simdPosition, self.targetCenter) < 0.22 {
+      if self.targetPlaced && self.targetAlive && simd_distance(node.simdPosition, self.targetCenter) < 0.25 {
         self.burst(node.simdPosition, color)
         self.hitTarget(Game.fireDamage)
         self.say("打中練習靶 −\(Int(Game.fireDamage))")
@@ -324,7 +331,10 @@ final class Game {
       let goal = self.camPos - self.camUp * 0.1
       let to = goal - node.simdPosition
       let d = simd_length(to)
-      if d < 0.35 {
+      // it lands at arm's length, so it never fills the screen
+      let k = Float(min(1, max(0.35, (d - 0.6) / 1.0)))
+      node.simdScale = simd_float3(repeating: k)
+      if d < 0.75 {
         if Game.now() < self.shieldUntil {
           self.burst(node.simdPosition, UIColor(red: 0.8, green: 0.89, blue: 1, alpha: 1))
           self.hud.shout("擋住了！", color: UIColor(red: 0.8, green: 0.89, blue: 1, alpha: 1), secs: 0.8)
@@ -361,21 +371,28 @@ final class Game {
     shieldCoolUntil = t + Game.shieldCooldown
     count("shield")
     let blue = UIColor(red: 0.44, green: 0.66, blue: 1, alpha: 1)
-    let disc = SCNNode(geometry: SCNCylinder(radius: 0.45, height: 0.002))
-    disc.geometry?.materials = [Game.additive(blue, opacity: 0.22)]
-    let ring = SCNNode(geometry: SCNTorus(ringRadius: 0.45, pipeRadius: 0.006))
-    ring.geometry?.materials = [Game.additive(UIColor(red: 0.8, green: 0.89, blue: 1, alpha: 1))]
+    // only thin rims around the edge of the view, so the room stays visible through it
     let shield = SCNNode()
-    shield.addChildNode(disc)
-    shield.addChildNode(ring)
-    shield.eulerAngles.x = .pi / 2
-    shield.position = SCNVector3(0, -0.05, -0.9)
+    for (r, pipe, op) in [(0.34, 0.004, 0.9), (0.30, 0.0025, 0.45)] as [(CGFloat, CGFloat, CGFloat)] {
+      let ring = SCNNode(geometry: SCNTorus(ringRadius: r, pipeRadius: pipe))
+      ring.geometry?.materials = [Game.additive(UIColor(red: 0.8, green: 0.89, blue: 1, alpha: 1), opacity: op)]
+      ring.eulerAngles.x = .pi / 2
+      shield.addChildNode(ring)
+    }
+    for i in 0..<6 {
+      let spark = Game.glow(blue, size: 0.05)
+      let a = Float(i) / 6 * 2 * .pi
+      spark.simdPosition = simd_float3(cos(a) * 0.34, sin(a) * 0.34, 0)
+      shield.addChildNode(spark)
+    }
+    shield.position = SCNVector3(0, -0.03, -0.9)
     hud.shout("護盾", color: blue, secs: 0.6)
     haptic.impactOccurred()
     addEffect(shield, parent: rig) { [weak self] _ in
       guard let self = self else { return false }
       let left = self.shieldUntil - Game.now()
       shield.isHidden = left < 0.5 && sin(Game.now() * 30) < 0 // blinks before it ends
+      shield.eulerAngles.z += 0.02
       return left > 0
     }
   }
@@ -391,7 +408,7 @@ final class Game {
       n.eulerAngles.x = -.pi / 2 // the cylinder's length now runs along -z
       beam.addChildNode(n)
     }
-    let tip = Game.glow(pink, size: 0.1)
+    let tip = Game.glow(pink, size: 0.06)
     beam.addChildNode(tip)
     beam.addChildNode(beamHit)
     beam.isHidden = true
@@ -442,12 +459,11 @@ final class Game {
     let len = hitD ?? 8
     beam.simdPosition = beamFrom
     beam.simdLook(at: beamFrom + beamDir) // -z toward the aim
-    beamCore.height = CGFloat(len)
-    beamOuter.height = CGFloat(len)
     beamCoreNode.simdPosition = simd_float3(0, 0, -len / 2)
     beamOuterNode.simdPosition = simd_float3(0, 0, -len / 2)
     let flick = Float.random(in: 0.75...1.25)
-    beamOuterNode.simdScale = simd_float3(flick, 1, flick)
+    beamCoreNode.simdScale = simd_float3(1, len, 1) // the cylinder is 1 m long; its length is its y
+    beamOuterNode.simdScale = simd_float3(flick, len, flick)
     beamHit.isHidden = hitD == nil
     beamHit.simdPosition = simd_float3(0, 0, -len)
     beamHit.simdScale = simd_float3(repeating: flick)
@@ -464,6 +480,10 @@ final class Game {
   }
 
   // ---------- hands -> spells ----------
+  /// the last time each gesture was seen, so one picture the detector misreads does not restart a hold
+  private var fistSeen: Double = 0, palmSeen: Double = 0
+  static let gestureGap: Double = 0.2
+
   func hands(_ h: HandIntent) {
     let t = Game.now()
     if hp <= 0 { return }
@@ -481,19 +501,21 @@ final class Game {
       palmT = 0
       return
     }
-    beamCandT = 0
+    if t - beamLastSeen > Game.gestureGap { beamCandT = 0 }
     if h.fist {
+      fistSeen = t
       if fistT == 0 { fistT = t }
       if t - fistT >= Game.fireHold && t >= fireCoolUntil {
         fireCoolUntil = t + Game.fireCooldown
         fistT = t + 0.4 // open the hand or hold a little longer for the next one
         castFireball(from: h.fistAt)
       }
-    } else { fistT = 0 }
+    } else if t - fistSeen > Game.gestureGap { fistT = 0 }
     if h.palm {
+      palmSeen = t
       if palmT == 0 { palmT = t }
       if t - palmT >= Game.shieldHold { raiseShield() }
-    } else { palmT = 0 }
+    } else if t - palmSeen > Game.gestureGap { palmT = 0 }
   }
 
   // ---------- every frame ----------

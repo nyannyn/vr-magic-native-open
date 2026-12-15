@@ -5,6 +5,8 @@ import simd
 struct HandIntent {
   /// pointing index finger: from the fingertip, along the finger
   var aim: (from: simd_float3, dir: simd_float3)?
+  /// the finger points at the target as it looks on screen, so `aim.dir` goes straight to it
+  var lockedOn = false
   var fist = false
   var fistAt: simd_float3?
   var palm = false
@@ -14,7 +16,13 @@ struct HandIntent {
 /// `world(p, depth)` gives the point `depth` meters from the camera, seen at picture point `p` (0...1, top left).
 /// Shared by the app and the Mac test.
 enum HandAim {
-  static func intent(_ found: [Hand], forward f: simd_float3, world: (CGPoint, Float) -> simd_float3) -> HandIntent {
+  /// The finger's direction in depth cannot be read from a flat picture, so aiming is done the way it looks:
+  /// if the target, as seen on screen, lies along the finger (within `lockAngle`) or right at the fingertip,
+  /// the laser goes to the target. `target` is the target's centre in picture points and in the world.
+  static let lockAngle: CGFloat = 32 * .pi / 180
+
+  static func intent(_ found: [Hand], forward f: simd_float3, target: (pic: CGPoint, world: simd_float3)? = nil,
+                     world: (CGPoint, Float) -> simd_float3) -> HandIntent {
     var intent = HandIntent()
     if let h = found.first(where: { $0.isPointing }), let tip = h.p(.indexTip), let mcp = h.p(.indexMCP), let wrist = h.p(.wrist) {
       // the picture is flat, so the finger's direction is estimated: a short finger in the picture points away from you
@@ -34,6 +42,16 @@ enum HandAim {
       var dir = simd_normalize(to - from)
       let ahead = simd_dot(dir, f)
       if ahead < 0.25 { dir = simd_normalize(dir + f * (0.25 - ahead)) } // never back toward you
+      if let tg = target {
+        let wx = (tg.pic.x - tip.x) * a, wy = tg.pic.y - tip.y
+        let wl = hypot(wx, wy)
+        let cosAngle = len > 0 && wl > 0 ? (vx * wx + vy * wy) / (len * wl) : 0
+        let nearTip = wl < palm * 1.2
+        if nearTip || cosAngle > cos(lockAngle) {
+          dir = simd_normalize(tg.world - from)
+          intent.lockedOn = true
+        }
+      }
       intent.aim = (from: from, dir: dir)
     }
     if let h = found.first(where: { $0.isFist }) {

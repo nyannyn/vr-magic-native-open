@@ -74,7 +74,7 @@ enum PlayPack {
       let t = (o["t"] as? Double) ?? 0
       let type = (o["type"] as? String) ?? "?"
       let rest = o.keys.filter { $0 != "t" && $0 != "type" }.sorted().map { k -> String in
-        "\(k)=\(compact(o[k] as Any))"
+        "\(k)=\(compact(o[k] ?? ""))"
       }
       lines.append(String(format: "%7.2fs ", t) + type + (rest.isEmpty ? "" : " " + rest.joined(separator: " ")))
     }

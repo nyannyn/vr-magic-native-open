@@ -78,8 +78,8 @@ jobs:
             -Xfrontend -warn-long-expression-type-checking=150 \
             $(ls *.swift | grep -v -e VrStageView -e VrStageModule) "$RUNNER_TEMP/chk/ExpoStub.swift" "$RUNNER_TEMP/chk/VrStageView.swift"
 
-  # 不用手機也能看結果：在 GitHub 的 Mac 上用手勢照片跑真正的遊戲程式，存左右眼畫面和報告，
-  # 推到 ci-shots 分支給 Claude 看。測不到真相機、ARKit 平面和戴眼鏡的感覺。不擋打包。
+  # 不用手機也能看結果：在 GitHub 的 Mac 上用手勢照片跑真正的遊戲程式（要真的打中靶才算過），存左右眼畫面和報告，
+  # 推到 ci-shots 分支給 Claude 看。測不到真相機、ARKit 平面和戴眼鏡的感覺。沒過就不打包。
   visual-test:
     runs-on: macos-latest
     timeout-minutes: 15
@@ -122,7 +122,7 @@ jobs:
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-shots
 
   testflight:
-    needs: [swift-check, changes]
+    needs: [swift-check, visual-test, changes]
     if: ${{ needs.changes.outputs.app == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90

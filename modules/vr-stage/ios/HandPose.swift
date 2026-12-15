@@ -29,19 +29,29 @@ struct Hand {
     return t < m * 1.05
   }
 
+  // Gestures forgive one finger the detector could not read well (half hidden, seen end on),
+  // because in play the hand is moving and often turned. A finger counts once, as straight or folded.
+  private static let others: [(Joint, Joint)] = [(.middleTip, .middlePIP), (.ringTip, .ringPIP), (.littleTip, .littlePIP)]
+  private static let four: [(Joint, Joint)] = [(.indexTip, .indexPIP)] + others
+
   var isPointing: Bool {
-    straight(.indexTip, .indexPIP) && folded(.middleTip, .middlePIP)
-      && folded(.ringTip, .ringPIP) && folded(.littleTip, .littlePIP)
+    guard straight(.indexTip, .indexPIP), !straight(.middleTip, .middlePIP) else { return false }
+    let foldedOthers = Hand.others.filter { folded($0.0, $0.1) }.count
+    let straightOthers = Hand.others.filter { straight($0.0, $0.1) }.count
+    return foldedOthers >= 2 && straightOthers == 0
   }
 
   var isFist: Bool {
-    folded(.indexTip, .indexPIP) && folded(.middleTip, .middlePIP)
-      && folded(.ringTip, .ringPIP) && folded(.littleTip, .littlePIP)
+    guard folded(.indexTip, .indexPIP), folded(.middleTip, .middlePIP) else { return false }
+    return Hand.four.filter { straight($0.0, $0.1) }.isEmpty
+      && Hand.others.filter { folded($0.0, $0.1) }.count >= 2
   }
 
   var isOpenPalm: Bool {
-    straight(.indexTip, .indexPIP) && straight(.middleTip, .middlePIP)
-      && straight(.ringTip, .ringPIP) && straight(.littleTip, .littlePIP)
+    guard straight(.indexTip, .indexPIP), straight(.middleTip, .middlePIP) else { return false }
+    let straightFour = Hand.four.filter { straight($0.0, $0.1) }.count
+    let foldedFour = Hand.four.filter { folded($0.0, $0.1) }.count
+    return straightFour >= 3 && foldedFour == 0
   }
 }
 

@@ -18,6 +18,8 @@ final class Recorder {
   private var lastShot: CFTimeInterval = 0
   private var lastGesture = ""
   private var lastGestureKey: Double = -10
+  private var unreadSince: Double?
+  private var unreadMarked = false
   private var pendingKey: [String] = []
   private var keys: [KeyShot] = []
   private let video: PlayVideo
@@ -98,17 +100,26 @@ final class Recorder {
       lastGesture = now
       var o: [String: Any] = ["type": "gesture", "hands": now]
       if let a = intent.aim {
-        o["aimFrom"] = [a.from.x, a.from.y, a.from.z].map { ($0 * 100).rounded() / 100 }
-        o["aimDir"] = [a.dir.x, a.dir.y, a.dir.z].map { ($0 * 100).rounded() / 100 }
+        o["aimFrom"] = [a.from.x, a.from.y, a.from.z].map { (Double($0) * 100).rounded() / 100 }
+        o["aimDir"] = [a.dir.x, a.dir.y, a.dir.z].map { (Double($0) * 100).rounded() / 100 }
       }
       write(o)
-      // a hand that is there but not read as a spell is the moment most worth seeing
-      if now != "none", t - lastGestureKey >= 0.5 {
+      let unread = !hands.isEmpty && hands.allSatisfy { HandDetector.label($0) == "other" }
+      if !unread && now != "none" && t - lastGestureKey >= 0.5 {
         lastGestureKey = t
-        let labels = hands.map(HandDetector.label)
-        let unread = labels.allSatisfy { $0 == "other" }
-        markKey(unread ? "認不出手勢" : "手勢 \(now)")
+        markKey("手勢 \(now)")
       }
+    }
+    // a hand that stays unread for half a second is worth a picture; a passing in-between shape is not
+    let unreadNow = !hands.isEmpty && hands.allSatisfy { HandDetector.label($0) == "other" }
+    if unreadNow {
+      if unreadSince == nil { unreadSince = t; unreadMarked = false }
+      if let s = unreadSince, t - s >= 0.5, !unreadMarked {
+        unreadMarked = true
+        markKey("認不出手勢")
+      }
+    } else {
+      unreadSince = nil
     }
   }
 
@@ -151,13 +162,19 @@ final class Recorder {
 
   /// take the picture of this moment: hand joints drawn on, then into the video, the spectator page
   /// and, when something happened, the key moments. `toView` maps camera points into the picture.
-  func shot(_ image: UIImage, hands: [Hand], toView: (CGPoint) -> CGPoint, stats: String, now: CFTimeInterval) {
+  /// `viewSize` is the size of the view `toView` maps into; the picture may be a different size (pixels vs points).
+  func shot(_ image: UIImage, viewSize: CGSize, hands: [Hand], toView: (CGPoint) -> CGPoint, stats: String, now: CFTimeInterval) {
     lastShot = now
+    let sx = image.size.width / max(1, viewSize.width), sy = image.size.height / max(1, viewSize.height)
+    let toPic = { (p: CGPoint) -> CGPoint in
+      let v = toView(p)
+      return CGPoint(x: v.x * sx, y: v.y * sy)
+    }
     let drawn = hands.map { h -> Drawn in
       let color: UIColor = h.isPointing ? .systemPink : h.isFist ? .systemOrange : h.isOpenPalm ? .systemBlue : .white
       return Drawn(color: color, label: HandDetector.label(h),
-                   chains: Recorder.bones.map { $0.compactMap { h.p($0) }.map(toView) },
-                   points: h.pts.values.map(toView), wrist: h.p(.wrist).map(toView))
+                   chains: Recorder.bones.map { $0.compactMap { h.p($0) }.map(toPic) },
+                   points: h.pts.values.map(toPic), wrist: h.p(.wrist).map(toPic))
     }
     let caption = pendingKey.joined(separator: "、")
     pendingKey.removeAll()
