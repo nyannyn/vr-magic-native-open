@@ -1,0 +1,512 @@
+import SceneKit
+import UIKit
+import simd
+
+/// What the hands are doing in one camera picture, already turned into world positions by the view.
+struct HandIntent {
+  /// pointing index finger: from the fingertip, along the finger
+  var aim: (from: simd_float3, dir: simd_float3)?
+  var fist = false
+  var fistAt: simd_float3?
+  var palm = false
+}
+
+/// The game: practice target, spells, health and mana. All of it runs on the main thread.
+final class Game {
+  let scene = SCNScene()
+  let hud = Hud()
+  /// the phone camera's position and rotation in the world, set by the view every frame
+  var camera = matrix_identity_float4x4
+  /// filled in by the view for the small line at the bottom
+  var statsText = ""
+
+  // ---------- numbers to tune ----------
+  static let maxHp: Float = 100, maxMp: Float = 100, mpPerSec: Float = 8
+  static let laserStartCost: Float = 4, laserMpPerSec: Float = 18, laserDps: Float = 22
+  static let laserHold: Double = 0.3, laserGrace: Double = 0.2, laserCooldown: Double = 0.5
+  static let fireCost: Float = 15, fireDamage: Float = 15, fireSpeed: Float = 7, fireHold: Double = 0.25, fireCooldown: Double = 0.9
+  static let shieldCost: Float = 25, shieldSecs: Double = 3, shieldHold: Double = 0.35, shieldCooldown: Double = 4
+  static let targetShot: Float = 8, minTargetDistance: Float = 1.0
+
+  private(set) var hp: Float = Game.maxHp
+  private(set) var mp: Float = Game.maxMp
+  private var targetHp: Float = Game.maxHp
+  private var shieldUntil: Double = 0, shieldCoolUntil: Double = 0
+
+  private let rig = SCNNode() // follows the phone camera, for things that stay in front of you
+  private var effects: [(SCNNode, (Float) -> Bool)] = []
+  private var msg = "", msgUntil: Double = 0
+  private let haptic = UIImpactFeedbackGenerator(style: .medium)
+
+  // practice target
+  private let target = SCNNode()
+  private let face = SCNNode()
+  private let warnOrb: SCNNode
+  private var faceRings: [SCNMaterial] = []
+  private(set) var targetPlaced = false
+  private var targetAlive = true
+  private var nextShot: Double = .infinity
+  private var charging = false
+
+  // laser
+  private let beam = SCNNode()
+  private let beamCore = SCNCylinder(radius: 0.006, height: 1)
+  private let beamOuter = SCNCylinder(radius: 0.022, height: 1)
+  private let beamCoreNode = SCNNode(), beamOuterNode = SCNNode()
+  private let beamHit: SCNNode
+  private var beamOn = false, beamCandT: Double = 0, beamLastSeen: Double = 0, beamCoolUntil: Double = 0, beamTick: Float = 0
+  private var beamFrom = simd_float3(0, 0, 0), beamDir = simd_float3(0, 0, -1)
+
+  private var fistT: Double = 0, fireCoolUntil: Double = 0, palmT: Double = 0
+  private var hudT: Float = 0
+
+  static func now() -> Double { CACurrentMediaTime() }
+
+  init() {
+    warnOrb = Game.glow(UIColor(red: 1, green: 0.35, blue: 0.16, alpha: 1), size: 0.12)
+    beamHit = Game.glow(UIColor(red: 1, green: 0.23, blue: 0.36, alpha: 1), size: 0.3)
+    scene.rootNode.addChildNode(rig)
+    buildTarget()
+    buildBeam()
+    haptic.prepare()
+  }
+
+  // ---------- small helpers ----------
+  var camPos: simd_float3 { simd_make_float3(camera.columns.3) }
+  var camForward: simd_float3 { -simd_normalize(simd_make_float3(camera.columns.2)) }
+  var camUp: simd_float3 { simd_normalize(simd_make_float3(camera.columns.1)) }
+
+  private static var glowImages: [String: UIImage] = [:]
+  /// a soft round spot of light in one colour
+  static func glowImage(_ color: UIColor) -> UIImage {
+    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+    color.getRed(&r, green: &g, blue: &b, alpha: &a)
+    let key = String(format: "%.2f-%.2f-%.2f", r, g, b)
+    if let img = glowImages[key] { return img }
+    let size = CGSize(width: 64, height: 64)
+    let img = UIGraphicsImageRenderer(size: size).image { ctx in
+      let colors = [UIColor(red: r, green: g, blue: b, alpha: 1).cgColor,
+                    UIColor(red: r, green: g, blue: b, alpha: 0.45).cgColor,
+                    UIColor(red: r, green: g, blue: b, alpha: 0).cgColor] as CFArray
+      if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 0.35, 1]) {
+        ctx.cgContext.drawRadialGradient(grad, startCenter: CGPoint(x: 32, y: 32), startRadius: 0,
+                                         endCenter: CGPoint(x: 32, y: 32), endRadius: 32, options: [])
+      }
+    }
+    glowImages[key] = img
+    return img
+  }
+
+  static func flat(_ color: UIColor) -> SCNMaterial {
+    let m = SCNMaterial()
+    m.lightingModel = .constant
+    m.diffuse.contents = color
+    return m
+  }
+
+  static func additive(_ contents: Any, opacity: CGFloat = 1) -> SCNMaterial {
+    let m = SCNMaterial()
+    m.lightingModel = .constant
+    m.diffuse.contents = contents
+    m.blendMode = .add
+    m.writesToDepthBuffer = false
+    m.isDoubleSided = true
+    m.transparency = opacity
+    return m
+  }
+
+  /// a glowing spot that always faces you
+  static func glow(_ color: UIColor, size: CGFloat) -> SCNNode {
+    let plane = SCNPlane(width: size, height: size)
+    plane.materials = [additive(glowImage(color))]
+    let n = SCNNode(geometry: plane)
+    n.constraints = [SCNBillboardConstraint()]
+    n.renderingOrder = 10
+    return n
+  }
+
+  private func addEffect(_ node: SCNNode, parent: SCNNode? = nil, _ update: @escaping (Float) -> Bool) {
+    (parent ?? scene.rootNode).addChildNode(node)
+    effects.append((node, update))
+  }
+
+  private func burst(_ at: simd_float3, _ color: UIColor, count: CGFloat = 300) {
+    let ps = SCNParticleSystem()
+    ps.particleImage = Game.glowImage(.white)
+    ps.particleColor = color
+    ps.blendMode = .additive
+    ps.birthRate = count
+    ps.emissionDuration = 0.06
+    ps.loops = false
+    ps.particleLifeSpan = 0.5
+    ps.particleLifeSpanVariation = 0.2
+    ps.particleVelocity = 1.4
+    ps.particleVelocityVariation = 0.8
+    ps.spreadingAngle = 180
+    ps.particleSize = 0.035
+    ps.particleSizeVariation = 0.02
+    ps.emitterShape = SCNSphere(radius: 0.02)
+    let n = SCNNode()
+    n.simdPosition = at
+    n.addParticleSystem(ps)
+    scene.rootNode.addChildNode(n)
+    n.runAction(.sequence([.wait(duration: 1.2), .removeFromParentNode()]))
+  }
+
+  func say(_ text: String, secs: Double = 2) { msg = text; msgUntil = Game.now() + secs }
+
+  // ---------- practice target ----------
+  private func buildTarget() {
+    let brown = UIColor(red: 0.54, green: 0.35, blue: 0.2, alpha: 1)
+    let base = SCNNode(geometry: SCNCylinder(radius: 0.1, height: 0.025))
+    base.geometry?.materials = [Game.flat(UIColor(red: 0.36, green: 0.23, blue: 0.13, alpha: 1))]
+    base.position = SCNVector3(0, 0.0125, 0)
+    let pole = SCNNode(geometry: SCNCylinder(radius: 0.012, height: 0.3))
+    pole.geometry?.materials = [Game.flat(brown)]
+    pole.position = SCNVector3(0, 0.15, 0)
+    target.addChildNode(base)
+    target.addChildNode(pole)
+
+    face.position = SCNVector3(0, 0.3, 0)
+    let billboard = SCNBillboardConstraint()
+    billboard.freeAxes = .Y
+    face.constraints = [billboard]
+    let red = UIColor(red: 0.85, green: 0.27, blue: 0.17, alpha: 1), cream = UIColor(red: 0.96, green: 0.94, blue: 0.9, alpha: 1)
+    for (i, (r, c)) in [(0.1, cream), (0.085, red), (0.065, cream), (0.035, red)].enumerated() {
+      let disc = SCNCylinder(radius: CGFloat(r), height: 0.004)
+      let m = Game.flat(c)
+      disc.materials = [m]
+      faceRings.append(m)
+      let n = SCNNode(geometry: disc)
+      n.eulerAngles.x = .pi / 2 // flat side toward you
+      n.position = SCNVector3(0, 0, Float(i) * 0.0015)
+      face.addChildNode(n)
+    }
+    let halo = Game.glow(UIColor(red: 1, green: 0.7, blue: 0.28, alpha: 1), size: 0.32)
+    halo.position = SCNVector3(0, 0, -0.01)
+    face.addChildNode(halo)
+    warnOrb.position = SCNVector3(0, 0, 0.06)
+    warnOrb.isHidden = true
+    face.addChildNode(warnOrb)
+    target.addChildNode(face)
+    target.isHidden = true
+    scene.rootNode.addChildNode(target)
+  }
+
+  var targetCenter: simd_float3 { face.simdWorldPosition }
+
+  /// put the target on a surface point, never closer than 1 m
+  func placeTarget(at point: simd_float3) {
+    var p = point
+    let c = camPos
+    var flat = simd_float2(p.x - c.x, p.z - c.z)
+    let d = simd_length(flat)
+    if d < Game.minTargetDistance {
+      if d < 0.05 { flat = simd_normalize(simd_float2(camForward.x, camForward.z) + simd_float2(0, -0.0001)) } else { flat /= d }
+      p.x = c.x + flat.x * Game.minTargetDistance
+      p.z = c.z + flat.y * Game.minTargetDistance
+    }
+    target.simdPosition = p
+    target.isHidden = false
+    targetPlaced = true
+    targetAlive = true
+    targetHp = Game.maxHp
+    nextShot = Game.now() + 8
+    burst(p + simd_float3(0, 0.05, 0), UIColor(red: 1, green: 0.7, blue: 0.28, alpha: 1), count: 200)
+    say("練習靶放好了。點一下螢幕可以換位置", secs: 3)
+  }
+
+  /// no surface found: float the target 2 m ahead, a bit below the eyes
+  func placeTargetAhead() {
+    let f = simd_normalize(simd_float3(camForward.x, 0, camForward.z) + simd_float3(0, 0, -0.0001))
+    placeTarget(at: camPos + f * 2 - simd_float3(0, 0.5, 0))
+  }
+
+  private func hitTarget(_ dmg: Float) {
+    guard targetPlaced, targetAlive else { return }
+    targetHp = max(0, targetHp - dmg)
+    if targetHp <= 0 {
+      targetAlive = false
+      charging = false
+      warnOrb.isHidden = true
+      burst(targetCenter, UIColor(red: 1, green: 0.7, blue: 0.28, alpha: 1), count: 600)
+      hud.shout("打倒練習靶！", color: UIColor(red: 1, green: 0.83, blue: 0.42, alpha: 1), secs: 1.5)
+      target.isHidden = true
+      DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+        guard let self = self, self.targetPlaced else { return }
+        self.targetHp = Game.maxHp
+        self.targetAlive = true
+        self.target.isHidden = false
+        self.nextShot = Game.now() + 8
+      }
+    }
+  }
+
+  private func updateTarget() {
+    guard targetPlaced, targetAlive else { return }
+    let left = nextShot - Game.now()
+    if left < 2 && !charging {
+      charging = true
+      hud.shout("練習靶要攻擊了！張開手掌開盾", color: UIColor(red: 1, green: 0.48, blue: 0.42, alpha: 1), secs: 1.6)
+      say("練習靶在蓄力，快開盾", secs: 2)
+    }
+    if charging {
+      warnOrb.isHidden = false
+      let k = Float(0.4 + 2.2 * (1 - max(0, left) / 2))
+      warnOrb.scale = SCNVector3(k, k, k)
+      faceRings[1].diffuse.contents = sin(Game.now() * 20) > 0 ? UIColor.red : UIColor(red: 0.85, green: 0.27, blue: 0.17, alpha: 1)
+    }
+    if left <= 0 {
+      charging = false
+      warnOrb.isHidden = true
+      faceRings[1].diffuse.contents = UIColor(red: 0.85, green: 0.27, blue: 0.17, alpha: 1)
+      nextShot = Game.now() + 10 + Double.random(in: 0...4)
+      incomingFireball(from: targetCenter)
+    }
+  }
+
+  // ---------- spells ----------
+  private func fireballNode(_ color: UIColor) -> SCNNode {
+    let n = SCNNode()
+    let core = SCNNode(geometry: SCNSphere(radius: 0.05))
+    core.geometry?.materials = [Game.flat(UIColor(red: 1, green: 0.95, blue: 0.75, alpha: 1))]
+    n.addChildNode(core)
+    n.addChildNode(Game.glow(color, size: 0.35))
+    return n
+  }
+
+  private func castFireball(from origin: simd_float3?) {
+    if mp < Game.fireCost { say("魔力不夠（火球要 \(Int(Game.fireCost))）"); return }
+    mp -= Game.fireCost
+    let color = UIColor(red: 1, green: 0.42, blue: 0.1, alpha: 1)
+    let start = origin ?? (camPos + camForward * 0.4 - camUp * 0.15)
+    let dir = camForward
+    let node = fireballNode(color)
+    node.simdPosition = start
+    var gone: Float = 0
+    haptic.impactOccurred()
+    hud.shout("火球", color: color, secs: 0.6)
+    addEffect(node) { [weak self] dt in
+      guard let self = self else { return false }
+      let step = Game.fireSpeed * dt
+      gone += step
+      node.simdPosition += dir * step
+      if self.targetPlaced && self.targetAlive && simd_distance(node.simdPosition, self.targetCenter) < 0.22 {
+        self.burst(node.simdPosition, color)
+        self.hitTarget(Game.fireDamage)
+        self.say("打中練習靶 −\(Int(Game.fireDamage))")
+        return false
+      }
+      if gone > 8 { self.burst(node.simdPosition, color, count: 80); return false }
+      return true
+    }
+  }
+
+  private func incomingFireball(from start: simd_float3) {
+    let color = UIColor(red: 1, green: 0.35, blue: 0.16, alpha: 1)
+    let node = fireballNode(color)
+    node.simdPosition = start
+    addEffect(node) { [weak self] dt in
+      guard let self = self else { return false }
+      let goal = self.camPos - self.camUp * 0.1
+      let to = goal - node.simdPosition
+      let d = simd_length(to)
+      if d < 0.35 {
+        if Game.now() < self.shieldUntil {
+          self.burst(node.simdPosition, UIColor(red: 0.8, green: 0.89, blue: 1, alpha: 1))
+          self.hud.shout("擋住了！", color: UIColor(red: 0.8, green: 0.89, blue: 1, alpha: 1), secs: 0.8)
+        } else {
+          self.hp = max(0, self.hp - Game.targetShot)
+          self.hud.flash(.red)
+          self.haptic.impactOccurred(intensity: 1)
+          self.say("被打中了 −\(Int(Game.targetShot))")
+          if self.hp <= 0 { self.knockedOut() }
+        }
+        return false
+      }
+      node.simdPosition += to / d * min(d, 5 * dt)
+      return true
+    }
+  }
+
+  private func knockedOut() {
+    hud.shout("你被打倒了", color: UIColor(red: 1, green: 0.42, blue: 0.42, alpha: 1), secs: 2.5)
+    stopBeam()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+      self?.hp = Game.maxHp
+      self?.mp = Game.maxMp
+      self?.hud.shout("再來一局！", color: UIColor(red: 1, green: 0.83, blue: 0.42, alpha: 1), secs: 1.2)
+    }
+  }
+
+  private func raiseShield() {
+    let t = Game.now()
+    if t < shieldUntil || t < shieldCoolUntil { return }
+    if mp < Game.shieldCost { say("魔力不夠（護盾要 \(Int(Game.shieldCost))）"); return }
+    mp -= Game.shieldCost
+    shieldUntil = t + Game.shieldSecs
+    shieldCoolUntil = t + Game.shieldCooldown
+    let blue = UIColor(red: 0.44, green: 0.66, blue: 1, alpha: 1)
+    let disc = SCNNode(geometry: SCNCylinder(radius: 0.45, height: 0.002))
+    disc.geometry?.materials = [Game.additive(blue, opacity: 0.22)]
+    let ring = SCNNode(geometry: SCNTorus(ringRadius: 0.45, pipeRadius: 0.006))
+    ring.geometry?.materials = [Game.additive(UIColor(red: 0.8, green: 0.89, blue: 1, alpha: 1))]
+    let shield = SCNNode()
+    shield.addChildNode(disc)
+    shield.addChildNode(ring)
+    shield.eulerAngles.x = .pi / 2
+    shield.position = SCNVector3(0, -0.05, -0.9)
+    hud.shout("護盾", color: blue, secs: 0.6)
+    haptic.impactOccurred()
+    addEffect(shield, parent: rig) { [weak self] _ in
+      guard let self = self else { return false }
+      let left = self.shieldUntil - Game.now()
+      shield.isHidden = left < 0.5 && sin(Game.now() * 30) < 0 // blinks before it ends
+      return left > 0
+    }
+  }
+
+  // ---------- laser from the index finger ----------
+  private func buildBeam() {
+    let pink = UIColor(red: 1, green: 0.23, blue: 0.36, alpha: 1)
+    beamCore.materials = [Game.additive(UIColor.white)]
+    beamOuter.materials = [Game.additive(pink, opacity: 0.55)]
+    beamCoreNode.geometry = beamCore
+    beamOuterNode.geometry = beamOuter
+    for n in [beamCoreNode, beamOuterNode] {
+      n.eulerAngles.x = -.pi / 2 // the cylinder's length now runs along -z
+      beam.addChildNode(n)
+    }
+    let tip = Game.glow(pink, size: 0.1)
+    beam.addChildNode(tip)
+    beam.addChildNode(beamHit)
+    beam.isHidden = true
+    scene.rootNode.addChildNode(beam)
+  }
+
+  private func startBeam(from: simd_float3, dir: simd_float3) {
+    let t = Game.now()
+    if beamOn || t < beamCoolUntil { return }
+    if mp < Game.laserStartCost { say("魔力不夠，雷射射不出來"); return }
+    mp -= Game.laserStartCost
+    beamOn = true
+    beamTick = 0
+    beamFrom = from
+    beamDir = dir
+    beam.isHidden = false
+    hud.shout("雷射光", color: UIColor(red: 1, green: 0.55, blue: 0.64, alpha: 1), secs: 0.6)
+    haptic.impactOccurred()
+  }
+
+  private func stopBeam() {
+    if !beamOn { return }
+    beamOn = false
+    beamCandT = 0
+    beamCoolUntil = Game.now() + Game.laserCooldown
+    beam.isHidden = true
+  }
+
+  /// distance along the beam to the target's ball, or nil when it misses
+  private func beamHitDistance() -> Float? {
+    guard targetPlaced, targetAlive else { return nil }
+    let r: Float = 0.16
+    let oc = targetCenter - beamFrom
+    let along = simd_dot(oc, beamDir)
+    if along < 0 { return nil }
+    let miss2 = simd_length_squared(oc) - along * along
+    if miss2 > r * r { return nil }
+    return along - sqrt(r * r - miss2)
+  }
+
+  private func updateBeam(_ dt: Float) {
+    guard beamOn else { return }
+    if Game.now() - beamLastSeen > Game.laserGrace { stopBeam(); return }
+    mp -= Game.laserMpPerSec * dt
+    if mp <= 0 { mp = 0; stopBeam(); say("魔力用完了，雷射停了"); return }
+    let hitD = beamHitDistance()
+    let len = hitD ?? 8
+    beam.simdPosition = beamFrom
+    beam.simdLook(at: beamFrom + beamDir) // -z toward the aim
+    beamCore.height = CGFloat(len)
+    beamOuter.height = CGFloat(len)
+    beamCoreNode.simdPosition = simd_float3(0, 0, -len / 2)
+    beamOuterNode.simdPosition = simd_float3(0, 0, -len / 2)
+    let flick = Float.random(in: 0.75...1.25)
+    beamOuterNode.simdScale = simd_float3(flick, 1, flick)
+    beamHit.isHidden = hitD == nil
+    beamHit.simdPosition = simd_float3(0, 0, -len)
+    beamHit.simdScale = simd_float3(repeating: flick)
+    beamTick += dt
+    if beamTick >= 0.25 { // damage in small steps while it stays on the target
+      let dmg = (Game.laserDps * beamTick).rounded()
+      beamTick = 0
+      if let d = hitD {
+        hitTarget(dmg)
+        burst(beamFrom + beamDir * d, UIColor(red: 1, green: 0.23, blue: 0.36, alpha: 1), count: 60)
+        say("雷射打中練習靶 −\(Int(dmg))", secs: 0.6)
+      }
+    }
+  }
+
+  // ---------- hands -> spells ----------
+  func hands(_ h: HandIntent) {
+    let t = Game.now()
+    if hp <= 0 { return }
+    if let aim = h.aim {
+      beamLastSeen = t
+      if beamOn {
+        // smooth so the beam does not shake
+        beamFrom = simd_mix(beamFrom, aim.from, simd_float3(repeating: 0.5))
+        beamDir = simd_normalize(simd_mix(beamDir, aim.dir, simd_float3(repeating: 0.45)))
+      } else {
+        if beamCandT == 0 { beamCandT = t }
+        if t - beamCandT >= Game.laserHold { startBeam(from: aim.from, dir: aim.dir) }
+      }
+      fistT = 0
+      palmT = 0
+      return
+    }
+    beamCandT = 0
+    if h.fist {
+      if fistT == 0 { fistT = t }
+      if t - fistT >= Game.fireHold && t >= fireCoolUntil {
+        fireCoolUntil = t + Game.fireCooldown
+        fistT = t + 0.4 // open the hand or hold a little longer for the next one
+        castFireball(from: h.fistAt)
+      }
+    } else { fistT = 0 }
+    if h.palm {
+      if palmT == 0 { palmT = t }
+      if t - palmT >= Game.shieldHold { raiseShield() }
+    } else { palmT = 0 }
+  }
+
+  // ---------- every frame ----------
+  func update(dt: Float) {
+    rig.simdTransform = camera
+    if mp < Game.maxMp && !beamOn { mp = min(Game.maxMp, mp + Game.mpPerSec * dt) }
+    updateTarget()
+    updateBeam(dt)
+    var keep: [(SCNNode, (Float) -> Bool)] = []
+    for e in effects {
+      if e.1(dt) { keep.append(e) } else { e.0.removeFromParentNode() }
+    }
+    effects = keep
+    hudT += dt
+    if hudT > 0.12 { hudT = 0; drawHud() }
+  }
+
+  private func drawHud() {
+    let t = Game.now()
+    var bars = "我 \(Int(hp.rounded()))　魔力 \(Int(mp))"
+    if targetPlaced { bars += "　練習靶 \(targetAlive ? Int(targetHp.rounded()) : 0)" }
+    if t < shieldUntil { bars = "🛡 " + bars }
+    let line: String
+    let color: UIColor
+    if t < msgUntil { line = msg; color = UIColor(red: 1, green: 0.83, blue: 0.42, alpha: 1) }
+    else if beamOn { line = "雷射中　手放下就停（每秒 −\(Int(Game.laserMpPerSec)) 魔力）"; color = UIColor(red: 1, green: 0.56, blue: 0.64, alpha: 1) }
+    else if !targetPlaced { line = "看著桌面或地板，點一下螢幕放練習靶"; color = UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1) }
+    else { line = "食指指著＝雷射　握拳＝火球　張開手掌＝護盾"; color = UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1) }
+    hud.set(bars: bars, line: line, lineColor: color, stats: statsText)
+  }
+}

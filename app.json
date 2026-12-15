@@ -1,0 +1,27 @@
+{
+  "expo": {
+    "name": "VR 魔法對戰",
+    "slug": "vr-magic-native",
+    "owner": "nyannyn_expo",
+    "version": "0.1.0",
+    "orientation": "landscape",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "splash": { "backgroundColor": "#000000" },
+    "ios": {
+      "supportsTablet": false,
+      "requireFullScreen": true,
+      "bundleIdentifier": "com.nyannyn.vrmagic",
+      "buildNumber": "1",
+      "infoPlist": {
+        "NSCameraUsageDescription": "VR 眼鏡要用後鏡頭看到你前面的空間，並辨識你的手勢來施法。畫面只在手機上處理，不會上傳。",
+        "ITSAppUsesNonExemptEncryption": false,
+        "UIRequiredDeviceCapabilities": ["arkit"],
+        "UIStatusBarHidden": true,
+        "UIViewControllerBasedStatusBarAppearance": false
+      }
+    },
+    "plugins": []
+  }
+}
