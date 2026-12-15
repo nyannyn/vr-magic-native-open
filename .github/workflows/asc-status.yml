@@ -1,0 +1,27 @@
+# 查 TestFlight 為什麼看不到 App：處理狀態、測試群組、測試者，並修可以安全修的部分。
+# 改這兩個檔推上去就會跑一次。
+name: TestFlight status
+
+on:
+  push:
+    branches: [main]
+    paths: [tools/asc_status.py, .github/workflows/asc-status.yml]
+
+jobs:
+  status:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install pyjwt cryptography
+      - name: Restore API key
+        run: echo "${{ secrets.ASC_KEY_P8_BASE64 }}" | tr -d '\r\n ' | base64 -d > asc_api_key.p8
+      - name: Check and fix
+        env:
+          ASC_KEY_PATH: asc_api_key.p8
+          ASC_KEY_ID: K63J44R459
+          ASC_ISSUER_ID: a171e6de-120e-4750-9900-b8dc5eb89430
+        run: python3 tools/asc_status.py --fix
+      - name: Clean up key
+        if: always()
+        run: rm -f asc_api_key.p8
