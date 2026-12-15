@@ -7,6 +7,8 @@ struct HandIntent {
   var aim: (from: simd_float3, dir: simd_float3)?
   /// the finger points at the target as it looks on screen, so `aim.dir` goes straight to it
   var lockedOn = false
+  /// the fingertip and the finger's direction in the picture (direction in picture heights), for the test and the log
+  var fingerPic: (tip: CGPoint, dir: CGPoint)?
   var fist = false
   var fistAt: simd_float3?
   var palm = false
@@ -16,47 +18,73 @@ struct HandIntent {
 /// `world(p, depth)` gives the point `depth` meters from the camera, seen at picture point `p` (0...1, top left).
 /// Shared by the app and the Mac test.
 enum HandAim {
-  /// The finger's direction in depth cannot be read from a flat picture, so aiming is done the way it looks:
-  /// if the target, as seen on screen, lies along the finger (within `lockAngle`) or right at the fingertip,
-  /// the laser goes to the target. `target` is the target's centre in picture points and in the world.
-  static let lockAngle: CGFloat = 32 * .pi / 180
+  /// The finger's direction in depth cannot be read from a flat picture, so the beam is aimed the way it looks:
+  /// it always lies on the line of the finger as seen in the picture (that is what you see through the lenses).
+  /// It snaps to the target only when that line already passes over the target, give or take a little:
+  /// within `lockAngle`, or closer to the line than `lockSlack` times the target's size on screen.
+  static let lockAngle: CGFloat = 8 * .pi / 180
+  static let lockSlack: CGFloat = 1.4
+  /// the beam starts at the fingertip, this far from the camera (an arm's length in a headset)
+  static let tipDepth: Float = 0.45
 
-  static func intent(_ found: [Hand], forward f: simd_float3, target: (pic: CGPoint, world: simd_float3)? = nil,
+  /// `target`: the target's centre in picture points and in the world, and its radius in picture height units.
+  static func intent(_ found: [Hand], forward f: simd_float3,
+                     target: (pic: CGPoint, world: simd_float3, picRadius: CGFloat)? = nil,
                      world: (CGPoint, Float) -> simd_float3) -> HandIntent {
     var intent = HandIntent()
     if let h = found.first(where: { $0.isPointing }), let tip = h.p(.indexTip), let mcp = h.p(.indexMCP), let wrist = h.p(.wrist) {
-      // the picture is flat, so the finger's direction is estimated: a short finger in the picture points away from you
       let a = h.aspect
-      let mid = h.p(.middleMCP) ?? mcp
-      let vx = (tip.x - mcp.x) * a, vy = tip.y - mcp.y
+      // the finger's line in the picture, measured in picture heights so x and y count the same
+      let pip = h.p(.indexPIP) ?? mcp
+      let base = CGPoint(x: (mcp.x + pip.x) / 2, y: (mcp.y + pip.y) / 2)
+      let vx = (tip.x - base.x) * a, vy = tip.y - base.y
       let len = hypot(vx, vy)
+      let mid = h.p(.middleMCP) ?? mcp
       let palm = max(0.02, hypot((mid.x - wrist.x) * a, mid.y - wrist.y))
-      let flat = min(1, len / (palm * 0.85))
-      let ux = len > 0 ? vx / len : 0, uy = len > 0 ? vy / len : 0
-      let reach = flat * palm * 1.5
-      let ext = CGPoint(x: tip.x + ux * reach / a, y: tip.y + uy * reach)
-      let from = world(tip, 0.45)
+      guard len > 0.004 else { return rest(found, world: world) }
+      let ux = vx / len, uy = vy / len
+      // a short finger in the picture points away from you, so the far point goes deeper
+      let flat = min(1, len / (palm * 0.65))
       let away = Float(sqrt(max(0, 1 - flat * flat)))
-      let farDepth: Float = 0.6 + 1.2 * away
-      let to = world(ext, farDepth)
-      var dir = simd_normalize(to - from)
-      let ahead = simd_dot(dir, f)
-      if ahead < 0.25 { dir = simd_normalize(dir + f * (0.25 - ahead)) } // never back toward you
+      let reach = max(0.06, palm * 1.5)
+      let ext = CGPoint(x: tip.x + ux * reach / a, y: tip.y + uy * reach)
+      let from = world(tip, tipDepth)
+      // every point of the beam is seen on the finger's line, because both ends are on camera rays through it.
+      // To keep it going away from you, the far end is pushed deeper along its own ray, never bent toward the middle.
+      var depth: Float = tipDepth + 0.25 + 1.2 * away
+      var dir = simd_normalize(world(ext, depth) - from)
+      var tries = 0
+      while simd_dot(dir, f) < 0.35 && tries < 8 {
+        depth *= 1.8
+        dir = simd_normalize(world(ext, depth) - from)
+        tries += 1
+      }
       if let tg = target {
         let wx = (tg.pic.x - tip.x) * a, wy = tg.pic.y - tip.y
+        let along = wx * ux + wy * uy
+        let side = abs(wx * uy - wy * ux)
         let wl = hypot(wx, wy)
-        let cosAngle = len > 0 && wl > 0 ? (vx * wx + vy * wy) / (len * wl) : 0
-        let nearTip = wl < palm * 1.2
-        if nearTip || cosAngle > cos(lockAngle) {
+        let angle = wl > 0 ? acos(max(-1, min(1, along / wl))) : 0
+        if along > 0 && (angle < lockAngle || side < tg.picRadius * lockSlack) {
           dir = simd_normalize(tg.world - from)
           intent.lockedOn = true
         }
       }
       intent.aim = (from: from, dir: dir)
+      intent.fingerPic = (tip: tip, dir: CGPoint(x: ux, y: uy))
     }
+    let r = rest(found, world: world)
+    intent.fist = r.fist
+    intent.fistAt = r.fistAt
+    intent.palm = r.palm
+    return intent
+  }
+
+  private static func rest(_ found: [Hand], world: (CGPoint, Float) -> simd_float3) -> HandIntent {
+    var intent = HandIntent()
     if let h = found.first(where: { $0.isFist }) {
       intent.fist = true
-      if let w = h.p(.middleMCP) ?? h.p(.wrist) { intent.fistAt = world(w, 0.45) }
+      if let w = h.p(.middleMCP) ?? h.p(.wrist) { intent.fistAt = world(w, tipDepth) }
     }
     intent.palm = found.contains(where: { $0.isOpenPalm })
     return intent

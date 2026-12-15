@@ -23,7 +23,7 @@ final class Recorder {
   private var pendingKey: [String] = []
   private var keys: [KeyShot] = []
   private let video: PlayVideo
-  private let io = DispatchQueue(label: "vrstage.recorder", qos: .utility)
+  private let io = DispatchQueue(label: "vrstage.recorder", qos: .userInitiated)
   private var stopped = false
   /// pictures per second for the video and the spectator page
   static let shotEvery: CFTimeInterval = 1.0 / 8
@@ -102,6 +102,7 @@ final class Recorder {
       if let a = intent.aim {
         o["aimFrom"] = [a.from.x, a.from.y, a.from.z].map { (Double($0) * 100).rounded() / 100 }
         o["aimDir"] = [a.dir.x, a.dir.y, a.dir.z].map { (Double($0) * 100).rounded() / 100 }
+        o["lockedOn"] = intent.lockedOn
       }
       write(o)
       let unread = !hands.isEmpty && hands.allSatisfy { HandDetector.label($0) == "other" }
@@ -136,14 +137,28 @@ final class Recorder {
     if name == "error" { markKey("錯誤") }
   }
 
+  /// pictures handed to the background queue and not done yet (main thread only).
+  /// When the background falls behind, pictures are skipped instead of piling up in memory.
+  private(set) var inFlight = 0
+  /// pictures skipped because the background was still busy
+  private(set) var skipped = 0
+
   /// true when it is time for the next picture
   func wantsShot(_ now: CFTimeInterval) -> Bool {
-    !stopped && (now - lastShot >= Recorder.shotEvery || (!pendingKey.isEmpty && now - lastShot >= 0.05))
+    if stopped { return false }
+    let due = now - lastShot >= Recorder.shotEvery || (!pendingKey.isEmpty && now - lastShot >= 0.05)
+    if !due { return false }
+    if inFlight >= (pendingKey.isEmpty ? 2 : 4) { skipped += 1; lastShot = now; return false }
+    return true
   }
 
+  static func r2(_ v: Float) -> Double { (Double(v) * 100).rounded() / 100 }
+
+  /// true once a second, when the game state is due in the log
+  func stateDue(_ now: CFTimeInterval) -> Bool { now - lastState >= 1 }
+
   /// once a second: fps and the game state into the log
-  func maybeState(_ state: [String: Any], stats: String, now: CFTimeInterval) {
-    guard now - lastState >= 1 else { return }
+  func writeState(_ state: [String: Any], stats: String, now: CFTimeInterval) {
     lastState = now
     var o = state
     o["type"] = "state"
@@ -181,8 +196,10 @@ final class Recorder {
     let when = t
     let watched = server.watched
     let logData = watched ? ((try? JSONSerialization.data(withJSONObject: Array(events.suffix(300)))) ?? Data("[]".utf8)) : nil
+    inFlight += 1
     io.async { [weak self] in
       guard let self = self else { return }
+      defer { DispatchQueue.main.async { self.inFlight -= 1 } }
       let marked = Recorder.mark(image, drawn, stats: stats)
       if let cg = marked.cgImage { self.video.append(cg, at: now, width: Recorder.shotWidth) }
       if watched { self.server.update(frame: marked.jpegData(compressionQuality: 0.55), log: logData ?? Data("[]".utf8)) }

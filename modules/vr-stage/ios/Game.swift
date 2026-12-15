@@ -85,6 +85,11 @@ final class Game {
   var camPos: simd_float3 { simd_make_float3(camera.columns.3) }
   var camForward: simd_float3 { -simd_normalize(simd_make_float3(camera.columns.2)) }
   var camUp: simd_float3 { simd_normalize(simd_make_float3(camera.columns.1)) }
+  var camRight: simd_float3 { simd_normalize(simd_make_float3(camera.columns.0)) }
+  /// the target's round face, in meters
+  static let faceRadius: Float = 0.1
+  /// how far the target stands from the camera, in meters (nil when there is none)
+  var targetDistance: Float? { targetPlaced ? simd_distance(camPos, target.simdPosition) : nil }
 
   private static var glowImages: [String: UIImage] = [:]
   /// a soft round spot of light in one colour
@@ -441,7 +446,7 @@ final class Game {
   /// distance along the beam to the target's ball, or nil when it misses
   private func beamHitDistance() -> Float? {
     guard targetPlaced, targetAlive else { return nil }
-    let r: Float = 0.16
+    let r = Game.faceRadius * 1.2 // the face, plus a little for the beam's own width
     let oc = targetCenter - beamFrom
     let along = simd_dot(oc, beamDir)
     if along < 0 { return nil }

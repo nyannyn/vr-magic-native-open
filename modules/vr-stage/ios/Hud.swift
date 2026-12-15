@@ -61,7 +61,7 @@ final class Hud {
     for e in eyes {
       if e.bars.text != bars { e.bars.text = bars }
       if e.line.text != line { e.line.text = line }
-      e.line.fontColor = lineColor
+      if e.line.fontColor != lineColor { e.line.fontColor = lineColor }
       if e.stats.text != stats { e.stats.text = stats }
     }
   }

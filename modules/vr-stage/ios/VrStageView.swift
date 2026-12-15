@@ -26,9 +26,16 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   private var running = false
   private var autoPlaceAsked = false
   private lazy var ciContext = CIContext(options: [.cacheIntermediates: false])
+  private let bgQueue = DispatchQueue(label: "vrstage.rightbg", qos: .userInitiated)
   private var recorder: Recorder?
   private var lastHands: [Hand] = []
   private var lastStats: CFTimeInterval = 0
+  // where the main thread's time goes, for the play log
+  private var tickMs: Double = 0, shotMs: Double = 0
+  private var shotWay = ""
+  private var shotRenderer: SCNRenderer?
+  private var rightBgBusy = false
+  private var rendererChecked = false, rendererFailed = false
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -159,6 +166,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
 
   // ---------- every screen refresh ----------
   @objc private func tick(_ link: CADisplayLink) {
+    let t0 = CACurrentMediaTime()
     let t = link.timestamp
     let dt = lastTick > 0 ? min(0.1, t - lastTick) : 1.0 / 60
     lastTick = t
@@ -174,17 +182,86 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     }
     game.update(dt: Float(dt))
     if let rec = recorder {
-      var state = game.debugState
-      state["fps"] = Int(fps.rounded())
-      state["handRate"] = Int(hands.rate.rounded())
-      state["handMs"] = Int(hands.ms.rounded())
-      state["stereo"] = stereo
-      rec.maybeState(state, stats: game.statsText, now: t)
+      if rec.stateDue(t) {
+        var state = game.debugState
+        state["fps"] = Int(fps.rounded())
+        state["handRate"] = Int(hands.rate.rounded())
+        state["handMs"] = Int(hands.ms.rounded())
+        state["stereo"] = stereo
+        state["tickMs"] = (tickMs * 10).rounded() / 10
+        state["shotMs"] = (shotMs * 10).rounded() / 10
+        state["shotWay"] = shotWay
+        state["shotsSkipped"] = rec.skipped
+        state["rightBg"] = !rightBackground.isHidden
+        state["heat"] = ["nominal", "fair", "serious", "critical"][min(3, ProcessInfo.processInfo.thermalState.rawValue)]
+        if let d = game.targetDistance { state["targetDistance"] = Recorder.r2(d) }
+        rec.writeState(state, stats: game.statsText, now: t)
+      }
       if rec.wantsShot(t), let frame = left.session.currentFrame {
-        let img = left.snapshot()
+        let s0 = CACurrentMediaTime()
+        let img = shotPicture(t)
+        let took = (CACurrentMediaTime() - s0) * 1000
+        shotMs = shotMs == 0 ? took : shotMs * 0.8 + took * 0.2
         rec.shot(img, viewSize: left.bounds.size, hands: lastHands, toView: { self.viewPoint($0, frame) }, stats: game.statsText, now: t)
       }
     }
+    let spent = (CACurrentMediaTime() - t0) * 1000
+    tickMs = tickMs == 0 ? spent : tickMs * 0.95 + spent * 0.05
+  }
+
+  /// The picture for the recording. ARSCNView.snapshot() draws the whole eye again at full size and waits for it
+  /// on the main thread, which cost the game its frame rate. A small offscreen renderer of the same scene and camera
+  /// draws only the 640 pixels the video keeps. It needs the camera picture as the scene background
+  /// (ARSCNView puts it there); if it is not there, the full snapshot is used.
+  private func shotPicture(_ t: CFTimeInterval) -> UIImage {
+    let size = left.bounds.size
+    guard !rendererFailed, let pov = left.pointOfView, game.scene.background.contents != nil, size.width > 0, size.height > 0 else {
+      shotWay = "snapshot"
+      return left.snapshot()
+    }
+    let r: SCNRenderer
+    if let made = shotRenderer {
+      r = made
+    } else {
+      r = SCNRenderer(device: left.device, options: nil)
+      r.scene = game.scene
+      r.overlaySKScene = game.hud.makeScene()
+      game.hud.layout(size: size)
+      shotRenderer = r
+    }
+    r.pointOfView = pov
+    shotWay = "renderer"
+    let w = Recorder.shotWidth
+    let px = CGSize(width: w, height: (w * size.height / size.width / 2).rounded() * 2)
+    let img = r.snapshot(atTime: t, with: px, antialiasingMode: .none)
+    if !rendererChecked {
+      // the camera picture may not draw outside ARSCNView on some phones: then the picture is nearly black
+      rendererChecked = true
+      if VrStageView.brightness(img) < 0.02 {
+        rendererFailed = true
+        recorder?.event("error", ["message": "small renderer drew no camera picture; using full snapshots"])
+        shotWay = "snapshot"
+        return left.snapshot()
+      }
+    }
+    return img
+  }
+
+  /// average brightness 0...1, from an 8x8 copy of the picture
+  private static func brightness(_ img: UIImage) -> CGFloat {
+    guard let cg = img.cgImage else { return 0 }
+    var px = [UInt8](repeating: 0, count: 8 * 8 * 4)
+    let drawn = px.withUnsafeMutableBytes { buf -> Bool in
+      guard let ctx = CGContext(data: buf.baseAddress, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+      ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 8, height: 8))
+      return true
+    }
+    if !drawn { return 1 }
+    var sum = 0
+    for i in stride(from: 0, to: px.count, by: 4) { sum += Int(px[i]) + Int(px[i + 1]) + Int(px[i + 2]) }
+    return CGFloat(sum) / CGFloat(64 * 3 * 255)
   }
 
   // ---------- right eye: same camera, moved sideways ----------
@@ -201,12 +278,23 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     hands.process(frame)
     // ARSCNView normally draws the camera picture as the scene background, which the right eye shares.
     // If it does not on this phone, show the picture behind the right eye ourselves.
+    // The picture is converted off the main thread, one at a time; a new one is skipped while the last is busy.
     if stereo && game.scene.background.contents == nil {
       rightBackground.isHidden = false
-      var img = CIImage(cvPixelBuffer: frame.capturedImage).transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5))
-      if orientation == .landscapeLeft { img = img.oriented(.down) }
-      if let cg = ciContext.createCGImage(img, from: img.extent) {
-        rightBackground.image = UIImage(cgImage: cg)
+      if rightBgBusy { return }
+      rightBgBusy = true
+      let buffer = frame.capturedImage
+      let flip = orientation == .landscapeLeft
+      let ctx = ciContext
+      bgQueue.async { [weak self] in
+        var img = CIImage(cvPixelBuffer: buffer).transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5))
+        if flip { img = img.oriented(.down) }
+        let cg = ctx.createCGImage(img, from: img.extent)
+        DispatchQueue.main.async {
+          guard let self = self else { return }
+          self.rightBgBusy = false
+          if let cg = cg, !self.rightBackground.isHidden { self.rightBackground.image = UIImage(cgImage: cg) }
+        }
       }
     } else if !rightBackground.isHidden {
       rightBackground.isHidden = true
@@ -268,8 +356,12 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
 
   private func handleHands(_ found: [Hand]) {
     guard running, let frame = left.session.currentFrame else { return }
-    var target: (pic: CGPoint, world: simd_float3)?
-    if let tc = game.aimTarget, let pic = picturePoint(tc, frame) { target = (pic, tc) }
+    var target: (pic: CGPoint, world: simd_float3, picRadius: CGFloat)?
+    if let tc = game.aimTarget, let pic = picturePoint(tc, frame),
+       let edge = picturePoint(tc + game.camRight * Game.faceRadius, frame) {
+      let a = found.first?.aspect ?? 4.0 / 3.0
+      target = (pic, tc, hypot((edge.x - pic.x) * a, edge.y - pic.y))
+    }
     let intent = HandAim.intent(found, forward: game.camForward, target: target) { p, depth in
       self.worldPoint(self.viewPoint(p, frame), depth: depth)
     }
@@ -283,11 +375,14 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     let center = CGPoint(x: left.bounds.midX, y: left.bounds.midY)
     if let q = left.raycastQuery(from: center, allowing: .estimatedPlane, alignment: .horizontal),
        let hit = left.session.raycast(q).first {
-      game.placeTarget(at: simd_make_float3(hit.worldTransform.columns.3))
-      recorder?.event("target", ["on": "plane", "distance": (simd_distance(game.camPos, simd_make_float3(hit.worldTransform.columns.3)) * 100).rounded() / 100])
+      let p = simd_make_float3(hit.worldTransform.columns.3)
+      game.placeTarget(at: p)
+      // the surface may be closer than 1 m; the target is then moved back, so both are logged
+      recorder?.event("target", ["on": "plane", "surface": Recorder.r2(simd_distance(game.camPos, p)),
+                                 "distance": Recorder.r2(game.targetDistance ?? 0)])
     } else {
       game.placeTargetAhead()
-      recorder?.event("target", ["on": "ahead"])
+      recorder?.event("target", ["on": "ahead", "distance": Recorder.r2(game.targetDistance ?? 0)])
     }
   }
 

@@ -41,6 +41,7 @@ var results: [Result] = []
 let video = PlayVideo(url: outDir.appendingPathComponent("play.mp4"))
 var videoT = 0.0
 var keyShots: [KeyShot] = []
+var aimProblems: [String] = []
 var logLines: [String] = []
 
 func ray(_ p: CGPoint, aspect: Float, cam: simd_float4x4) -> simd_float3 {
@@ -90,9 +91,35 @@ for file in files.filter({ ["jpg", "jpeg", "png"].contains($0.pathExtension.lowe
     let aimPic = CGPoint(x: tip.x + dx / l * 0.12, y: tip.y + dy / l * 0.12)
     game.placeTarget(at: worldAt(aimPic, 1.6) - simd_float3(0, 0.3, 0))
   }
-  let target = game.aimTarget.map { (pic: project($0), world: $0) }
+  let toTarget = { (w: simd_float3) -> (pic: CGPoint, world: simd_float3, picRadius: CGFloat) in
+    let p = project(w), e = project(w + game.camRight * Game.faceRadius)
+    return (p, w, hypot((e.x - p.x) * CGFloat(aspect), e.y - p.y))
+  }
+  let target = game.aimTarget.map(toTarget)
   let intent = HandAim.intent(hands, forward: game.camForward, target: target, world: worldAt)
   print(name, "target on screen", target.map { "\($0.pic)" } ?? "-", "locked on", intent.lockedOn)
+  if target != nil, hands.contains(where: { $0.isPointing }), !intent.lockedOn {
+    aimProblems.append("\(name): finger on the target but no lock")
+  }
+  // free aim: with no target, the beam must be seen along the finger, not bent toward the middle of the picture
+  let free = HandAim.intent(hands, forward: game.camForward, target: nil, world: worldAt)
+  if let a = free.aim, let fp = free.fingerPic {
+    let end = project(a.from + a.dir * 3)
+    let start = project(a.from)
+    let bx = (end.x - start.x) * CGFloat(aspect), by = end.y - start.y
+    let bl = max(1e-6, hypot(bx, by))
+    let cosA = (bx * fp.dir.x + by * fp.dir.y) / bl
+    let deg = acos(max(-1, min(1, cosA))) * 180 / .pi
+    print(name, String(format: "free aim: beam %.1f° off the finger on screen", deg))
+    if deg > 4 { aimProblems.append(String(format: "\(name): free beam %.1f° off the finger", deg)) }
+    // a target well off the finger's line must not pull the beam
+    if let tc = game.aimTarget {
+      let side = simd_normalize(simd_cross(a.dir, game.camForward + simd_float3(0, 0.001, 0)))
+      let off = tc + side * 0.7
+      let o = HandAim.intent(hands, forward: game.camForward, target: toTarget(off), world: worldAt)
+      if o.lockedOn { aimProblems.append("\(name): locked onto a target 0.7 m off the finger's line") }
+    }
+  }
 
   let renderer = SCNRenderer(device: device, options: nil)
   renderer.scene = game.scene
@@ -182,6 +209,18 @@ for file in files.filter({ ["jpg", "jpeg", "png"].contains($0.pathExtension.lowe
   print(name, "expected", exp, "hands", labels, "counts", counts, "pass", pass as Any)
 }
 
+// the target never stands closer than 1 m, even when the surface hit is right under the phone
+do {
+  let g = Game()
+  g.camera = matrix_identity_float4x4
+  g.camera.columns.3 = simd_float4(0, 1.5, 0, 1)
+  g.placeTarget(at: simd_float3(0.1, 1.08, -0.38))
+  let d = g.targetDistance ?? 0
+  print(String(format: "target distance after a 0.42 m surface hit: %.2f m", d))
+  if d < Game.minTargetDistance - 0.01 { aimProblems.append(String(format: "target placed %.2f m away", d)) }
+}
+if !aimProblems.isEmpty { print("FAIL: aim"); aimProblems.forEach { print("  ", $0) } }
+
 // close the video, make the sheets and the readable log, and check them
 let sem = DispatchSemaphore(value: 0)
 var videoOK = false
@@ -203,4 +242,4 @@ let enc = JSONEncoder()
 enc.outputFormatting = [.prettyPrinted, .sortedKeys]
 try? enc.encode(results).write(to: outDir.appendingPathComponent("report.json"))
 print("done:", results.count, "photos;", results.filter { $0.pass == false }.count, "failed")
-if results.contains(where: { $0.pass == false }) { exit(1) }
+if results.contains(where: { $0.pass == false }) || !aimProblems.isEmpty { exit(1) }
