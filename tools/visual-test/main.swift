@@ -332,7 +332,7 @@ do {
     var red = false
     for dy in -2...2 { for dx in -2...2 {
       let k = ((cy + dy) * g.w + cx + dx) * 4
-      if g.p[k] > 200 && g.p[k + 1] < 80 { red = true }
+      if g.p[k] > 200 && g.p[k + 1] < 130 && g.p[k + 2] < 130 { red = true }
     } }
     print("lens pass: red cross at the lens centre:", red, "centre x", cx, "of", g.w)
     if !red { aimProblems.append("lens pass: no red cross at the lens centre") }
