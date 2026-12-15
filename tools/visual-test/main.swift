@@ -228,6 +228,28 @@ do {
   print(String(format: "target distance after a 0.42 m surface hit: %.2f m", d))
   if d < Game.minTargetDistance - 0.01 { aimProblems.append(String(format: "target placed %.2f m away", d)) }
 }
+// the camera math used on the phone's hand queue: picture point -> world -> picture point again,
+// a point straight ahead lands in the middle, a point above lands in the top half
+do {
+  var m = matrix_identity_float4x4
+  let yaw: Float = 0.6, pitch: Float = -0.3
+  let ry = simd_float4x4(simd_quatf(angle: yaw, axis: simd_float3(0, 1, 0)))
+  let rx = simd_float4x4(simd_quatf(angle: pitch, axis: simd_float3(1, 0, 0)))
+  m = ry * rx
+  m.columns.3 = simd_float4(0.3, 1.4, -0.2, 1)
+  let k = simd_float3x3(simd_float3(1450, 0, 0), simd_float3(0, 1450, 0), simd_float3(955, 722, 1))
+  let cam = CameraGeometry(transform: m, intrinsics: k, size: CGSize(width: 1920, height: 1440))
+  var worst: CGFloat = 0
+  for p in [CGPoint(x: 0.1, y: 0.2), CGPoint(x: 0.5, y: 0.5), CGPoint(x: 0.85, y: 0.9), CGPoint(x: 0.3, y: 0.7)] {
+    if let back = cam.picture(cam.world(p, depth: 1.3)) { worst = max(worst, hypot(back.x - p.x, back.y - p.y)) } else { worst = 1 }
+  }
+  let mid = cam.picture(cam.position + cam.forward * 2) ?? .zero
+  let up = cam.picture(cam.position + cam.forward * 2 + simd_make_float3(m.columns.1) * 0.3) ?? .zero
+  print(String(format: "camera math: round trip off by %.5f, ahead at (%.3f, %.3f), above at y %.3f", worst, mid.x, mid.y, up.y))
+  if worst > 0.001 { aimProblems.append("camera math round trip off by \(worst)") }
+  if abs(mid.x - 955.0 / 1920) > 0.002 || abs(mid.y - 722.0 / 1440) > 0.002 { aimProblems.append("camera math: ahead is not the picture centre") }
+  if up.y >= mid.y { aimProblems.append("camera math: a point above shows lower in the picture") }
+}
 if !aimProblems.isEmpty { print("FAIL: aim"); aimProblems.forEach { print("  ", $0) } }
 
 // close the video, make the sheets and the readable log, and check them

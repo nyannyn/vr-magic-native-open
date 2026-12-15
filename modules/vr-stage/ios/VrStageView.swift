@@ -34,7 +34,10 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   private var tickMs: Double = 0, shotMs: Double = 0
   private var shotWay = ""
   private var shotRenderer: SCNRenderer?
-  private var rightBgBusy = false
+  // right eye fallback picture: set on the main thread, read on ARKit's queue
+  private let bgLock = NSLock()
+  private var rightBgBusy = false, wantRightBg = false, flipRightBg = false
+  private let arQueue = DispatchQueue(label: "vrstage.ar", qos: .userInteractive)
   private var rendererChecked = false, rendererFailed = false
   private var lat = Latency()
   private var maxTickGap: Double = 0
@@ -104,8 +107,10 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     hold.minimumPressDuration = 0.8
     addGestureRecognizer(hold)
 
-    hands.onHands = { [weak self] found, frameT, doneT in self?.handleHands(found, frameT: frameT, doneT: doneT) }
+    // camera pictures arrive on ARKit's own queue so the hands never wait for the main thread
+    left.session.delegateQueue = arQueue
     game.onCount = { [weak self] what, ms in self?.recorder?.cast(what, ms: ms) }
+    game.onCharge = { [weak self] what, ms in self?.recorder?.event("charge", ["gesture": what, "ms": ms]) }
 
     // leaving the app ends the play, so its video is closed and saved; coming back starts a new one
     let nc = NotificationCenter.default
@@ -200,15 +205,21 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     }
     if t - lastStats >= 0.5 { // the text is redrawn when it changes, so change it twice a second
       lastStats = t
-      game.statsText = String(format: "%.0f fps｜手 %.0f 次/秒 %.0f ms", fps, hands.rate, hands.ms)
+      let hs = hands.stats()
+      game.statsText = String(format: "%.0f fps｜手 %.0f 次/秒 %.0f ms", fps, hs.rate, hs.ms)
     }
+    if running { takeHands() }
+    let want = stereo && game.scene.background.contents == nil
+    if rightBackground.isHidden == want { rightBackground.isHidden = !want }
+    bgLock.lock(); wantRightBg = want; flipRightBg = orientation == .landscapeLeft; bgLock.unlock()
     game.update(dt: Float(dt))
     if let rec = recorder {
       if rec.stateDue(t) {
         var state = game.debugState
         state["fps"] = Int(fps.rounded())
-        state["handRate"] = Int(hands.rate.rounded())
-        state["handMs"] = Int(hands.ms.rounded())
+        let hs = hands.stats()
+        state["handRate"] = Int(hs.rate.rounded())
+        state["handMs"] = Int(hs.ms.rounded())
         state["stereo"] = stereo
         state["tickMs"] = (tickMs * 10).rounded() / 10
         state["shotMs"] = (shotMs * 10).rounded() / 10
@@ -309,58 +320,66 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     rightEye.simdWorldTransform = pov.simdWorldTransform * shift
   }
 
-  // ---------- camera pictures ----------
+  // ---------- camera pictures (ARKit's own queue, not the main thread) ----------
   func session(_ session: ARSession, didUpdate frame: ARFrame) {
     hands.process(frame)
     // ARSCNView normally draws the camera picture as the scene background, which the right eye shares.
-    // If it does not on this phone, show the picture behind the right eye ourselves.
-    // The picture is converted off the main thread, one at a time; a new one is skipped while the last is busy.
-    if stereo && game.scene.background.contents == nil {
-      rightBackground.isHidden = false
-      if rightBgBusy { return }
-      rightBgBusy = true
-      let buffer = frame.capturedImage
-      let flip = orientation == .landscapeLeft
-      let ctx = ciContext
-      bgQueue.async { [weak self] in
-        var img = CIImage(cvPixelBuffer: buffer).transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5))
-        if flip { img = img.oriented(.down) }
-        let cg = ctx.createCGImage(img, from: img.extent)
-        DispatchQueue.main.async {
-          guard let self = self else { return }
-          self.rightBgBusy = false
-          if let cg = cg, !self.rightBackground.isHidden { self.rightBackground.image = UIImage(cgImage: cg) }
-        }
+    // If it does not on this phone, the picture behind the right eye is converted here, one at a time;
+    // a new one is skipped while the last is busy. Whether it is needed is decided on the main thread.
+    bgLock.lock()
+    let want = wantRightBg && !rightBgBusy
+    if want { rightBgBusy = true }
+    let flip = flipRightBg
+    bgLock.unlock()
+    guard want else { return }
+    let buffer = frame.capturedImage
+    let ctx = ciContext
+    bgQueue.async { [weak self] in
+      var img = CIImage(cvPixelBuffer: buffer).transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5))
+      if flip { img = img.oriented(.down) }
+      let cg = ctx.createCGImage(img, from: img.extent)
+      DispatchQueue.main.async {
+        guard let self = self else { return }
+        self.bgLock.lock(); self.rightBgBusy = false; self.bgLock.unlock()
+        if let cg = cg, !self.rightBackground.isHidden { self.rightBackground.image = UIImage(cgImage: cg) }
       }
-    } else if !rightBackground.isHidden {
-      rightBackground.isHidden = true
     }
   }
 
   func session(_ session: ARSession, didAdd anchors: [ARAnchor]) {
     let planes = anchors.compactMap { $0 as? ARPlaneAnchor }
-    if !planes.isEmpty { recorder?.event("plane", ["count": planes.count, "y": planes.map { ($0.transform.columns.3.y * 100).rounded() / 100 }]) }
-    guard !game.targetPlaced, !autoPlaceAsked, !planes.isEmpty else { return }
-    autoPlaceAsked = true
-    // found a table or the floor: put the target there by itself if nobody taps
-    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-      guard let self = self, !self.game.targetPlaced else { return }
-      self.placeAtCenter()
+    if planes.isEmpty { return }
+    let ys = planes.map { ($0.transform.columns.3.y * 100).rounded() / 100 }
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else { return }
+      self.recorder?.event("plane", ["count": planes.count, "y": ys])
+      guard !self.game.targetPlaced, !self.autoPlaceAsked else { return }
+      self.autoPlaceAsked = true
+      // found a table or the floor: put the target there by itself if nobody taps
+      DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+        guard let self = self, !self.game.targetPlaced else { return }
+        self.placeAtCenter()
+      }
     }
   }
 
   func session(_ session: ARSession, didFailWithError error: Error) {
-    if let e = error as? ARError, e.code == .cameraUnauthorized {
-      emit("沒有相機權限：請到 設定 > VR 魔法對戰 打開相機")
-    } else {
-      emit("空間追蹤出錯：\(error.localizedDescription)")
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self else { return }
+      if let e = error as? ARError, e.code == .cameraUnauthorized {
+        self.emit("沒有相機權限：請到 設定 > VR 魔法對戰 打開相機")
+      } else {
+        self.emit("空間追蹤出錯：\(error.localizedDescription)")
+      }
+      self.recorder?.event("error", ["message": error.localizedDescription])
     }
-    recorder?.event("error", ["message": error.localizedDescription])
   }
 
   func sessionWasInterrupted(_ session: ARSession) {
-    game.say("畫面暫停了", secs: 2)
-    recorder?.event("error", ["message": "AR session interrupted"])
+    DispatchQueue.main.async { [weak self] in
+      self?.game.say("畫面暫停了", secs: 2)
+      self?.recorder?.event("error", ["message": "AR session interrupted"])
+    }
   }
 
   // ---------- hands ----------
@@ -371,40 +390,18 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     return CGPoint(x: n.x * size.width, y: n.y * size.height)
   }
 
-  /// a world point -> camera picture point (0...1, top left), or nil when it is behind you
-  private func picturePoint(_ w: simd_float3, _ frame: ARFrame) -> CGPoint? {
-    let v = left.projectPoint(SCNVector3(w.x, w.y, w.z))
-    guard v.z > 0, v.z < 1 else { return nil }
-    let size = left.bounds.size
-    guard size.width > 0, size.height > 0 else { return nil }
-    let n = CGPoint(x: CGFloat(v.x) / size.width, y: CGFloat(v.y) / size.height)
-    return n.applying(frame.displayTransform(for: orientation, viewportSize: size).inverted())
-  }
-
-  /// the point `depth` meters from the camera, seen at a spot of the left eye view
-  private func worldPoint(_ vp: CGPoint, depth: Float) -> simd_float3 {
-    let a = left.unprojectPoint(SCNVector3(Float(vp.x), Float(vp.y), 0))
-    let b = left.unprojectPoint(SCNVector3(Float(vp.x), Float(vp.y), 1))
-    let near = simd_float3(a.x, a.y, a.z), far = simd_float3(b.x, b.y, b.z)
-    let dir = simd_normalize(far - near)
-    return game.camPos + dir * depth
-  }
-
-  private func handleHands(_ found: [Hand], frameT: CFTimeInterval, doneT: CFTimeInterval) {
-    guard running, let frame = left.session.currentFrame else { return }
-    lat.add(camToHand: (doneT - frameT) * 1000, handToGame: (CACurrentMediaTime() - doneT) * 1000)
-    var target: (pic: CGPoint, world: simd_float3, picRadius: CGFloat)?
-    if let tc = game.aimTarget, let pic = picturePoint(tc, frame),
-       let edge = picturePoint(tc + game.camRight * Game.faceRadius, frame) {
-      let a = found.first?.aspect ?? 4.0 / 3.0
-      target = (pic, tc, hypot((edge.x - pic.x) * a, edge.y - pic.y))
+  /// every hand result that arrived since the last screen refresh, oldest first, into the game
+  private func takeHands() {
+    hands.setTarget(game.aimTarget)
+    let results = hands.take()
+    if results.isEmpty { return }
+    let now = CACurrentMediaTime()
+    for r in results {
+      lat.add(camToHand: (r.doneT - r.frameT) * 1000, handToGame: (now - r.doneT) * 1000)
+      recorder?.note(hands: r.hands, intent: r.intent)
+      game.hands(r.intent, pictureT: r.frameT)
     }
-    let intent = HandAim.intent(found, forward: game.camForward, target: target) { p, depth in
-      self.worldPoint(self.viewPoint(p, frame), depth: depth)
-    }
-    lastHands = found
-    recorder?.note(hands: found, intent: intent)
-    game.hands(intent)
+    lastHands = results[results.count - 1].hands
   }
 
   // ---------- touches ----------

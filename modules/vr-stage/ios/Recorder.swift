@@ -127,7 +127,7 @@ final class Recorder {
   /// a spell went off or the target was hit
   func cast(_ what: String, ms: Double? = nil) {
     var o: [String: Any] = ["type": "cast", "spell": what]
-    if let ms = ms { o["castMs"] = ms }
+    if let ms = ms { o["castMs"] = ms } // camera saw the gesture first -> spell decided
     write(o)
     markKey(what == "hit" ? "命中" : "施放 \(what)")
   }

@@ -510,6 +510,7 @@ final class Game {
   /// show the charge light for `kind` at `at`, growing with how many of the last detections agree
   private func showCharge(_ kind: String, at: simd_float3?, votes: Int) {
     for (k, g) in chargeGlows where k != kind { g.isHidden = true }
+    if chargeShown != kind, let ms = castMs(kind) { onCharge?(kind, ms) }
     chargeShown = kind
     guard let g = chargeGlows[kind] else { return }
     g.simdPosition = at ?? (camPos + camForward * 0.6)
@@ -523,20 +524,22 @@ final class Game {
     for g in chargeGlows.values { g.isHidden = true }
   }
 
-  /// ms from the first detection of this gesture's run to now, for the log
+  /// ms from when the camera took the first picture of this gesture's run to now, for the log
   private func castMs(_ kind: String) -> Double? {
     firstSeen[kind].map { ((Game.now() - $0) * 1000).rounded() }
   }
+  /// told when the charge light first shows for a gesture, with ms since the camera first saw it
+  var onCharge: ((String, Double) -> Void)?
 
-  /// one hand detection
-  func hands(_ h: HandIntent) {
+  /// one hand detection. `pictureT` is when the camera took its picture (CACurrentMediaTime clock), if known.
+  func hands(_ h: HandIntent, pictureT: Double? = nil) {
     let t = Game.now()
     if hp <= 0 { hideCharge(); return }
     let kind = h.aim != nil ? "point" : h.fist ? "fist" : h.palm ? "palm" : "other"
     recent.append(kind)
     if recent.count > Game.voteOf { recent.removeFirst(recent.count - Game.voteOf) }
     for k in ["point", "fist", "palm"] {
-      if !recent.contains(k) { firstSeen[k] = nil } else if firstSeen[k] == nil { firstSeen[k] = t }
+      if !recent.contains(k) { firstSeen[k] = nil } else if firstSeen[k] == nil { firstSeen[k] = pictureT ?? t }
     }
     let votes = recent.filter { $0 == kind }.count
     let agreed = votes >= Game.voteNeed
