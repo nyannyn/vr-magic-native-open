@@ -26,6 +26,8 @@ def main(argv):
     pid, fd = pty.fork()
     if pid == 0:
         os.environ["FORCE_COLOR"] = "0"
+        # EAS treats any CI=true as --non-interactive, even with a terminal.
+        os.environ["CI"] = "false"
         os.execvp(argv[0], argv)
     buf = ""
     seen = 0

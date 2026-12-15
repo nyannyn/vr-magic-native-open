@@ -1,14 +1,14 @@
 # 打包並上傳 TestFlight：EAS Build（Expo 的雲端 Mac）＋ EAS Submit ＋ App Store Connect API key。
-# 跟 emonono_poc 同一套。打包只在手動按下 Run workflow 時才跑，省 EAS 的編譯次數。
+# 跟 emonono_poc 同一套。推到 main 會自動跑；也可以手動按 Run workflow。
 # 需要兩個 repo secrets：EXPO_TOKEN、ASC_KEY_P8_BASE64（.p8 金鑰檔轉 base64）。
 # 金鑰 ID、Issuer ID、Team ID 不是祕密，寫在 eas.json 和下面。
 name: TestFlight
 
 on:
-  # 每次推程式碼只跑 Swift 檢查（免費，不用 EAS）
+  # 推到 main 就自動檢查 Swift、打包並上傳 TestFlight（只改說明文件不會觸發）
   push:
     branches: [main]
-    paths: ["modules/**", ".github/workflows/**"]
+    paths-ignore: ["**.md"]
   workflow_dispatch:
     inputs:
       lane:
@@ -19,6 +19,11 @@ on:
         options:
           - beta      # 打包 + 上傳 TestFlight
           - build     # 只打包，不上傳
+
+# 同時只跑一次，新的推上來就取消還在跑的舊的
+concurrency:
+  group: testflight-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   # 先在 GitHub 的 Mac 上檢查 Swift 有沒有寫錯（約 2 分鐘），錯了就不浪費 EAS 的編譯次數
@@ -52,7 +57,6 @@ jobs:
 
   testflight:
     needs: swift-check
-    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -101,7 +105,7 @@ jobs:
         run: python3 tools/eas-answer.py eas build --platform ios --profile production --wait
 
       - name: Upload to TestFlight
-        if: ${{ inputs.lane == 'beta' }}
+        if: ${{ github.event_name == 'push' || inputs.lane == 'beta' }}
         run: eas submit --platform ios --profile production --non-interactive --latest
 
       - name: Clean up key
