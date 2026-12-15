@@ -59,7 +59,7 @@ struct Hand {
 enum HandDetector {
   static func makeRequest() -> VNDetectHumanHandPoseRequest {
     let r = VNDetectHumanHandPoseRequest()
-    r.maximumHandCount = 2
+    r.maximumHandCount = 1 // the game reads one gesture at a time; looking for two is slower
     return r
   }
 

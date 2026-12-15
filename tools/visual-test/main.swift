@@ -128,10 +128,14 @@ for file in files.filter({ ["jpg", "jpeg", "png"].contains($0.pathExtension.lowe
 
   var left: UIImage?, right: UIImage?
   var beamAtShot = false
+  var firstCastStep: Int?
   for step in 1...45 { // 1.5 s at 30 frames a second
     clockT += 1.0 / 30
     game.hands(intent)
     game.update(dt: 1 / 30)
+    if firstCastStep == nil, let c = game.debugState["counts"] as? [String: Int], c.values.contains(where: { $0 > 0 }) {
+      firstCastStep = step
+    }
     if step % 3 == 0 { // 10 pictures a second into the video, like the phone's 8
       renderer.pointOfView = camNode
       let frame = renderer.snapshot(atTime: 0, with: CGSize(width: vw, height: vh), antialiasingMode: .none)
@@ -159,6 +163,11 @@ for file in files.filter({ ["jpg", "jpeg", "png"].contains($0.pathExtension.lowe
     }
   }
 
+  // a spell goes off on the 3rd matching detection, not after holding the hand still for a set time
+  if ["laser", "fireball", "shield"].contains(expect[name] ?? ""), let s = firstCastStep, s > Game.voteNeed {
+    aimProblems.append("\(name): spell went off on detection \(s), expected \(Game.voteNeed)")
+  }
+  if let s = firstCastStep { print(name, "first spell on detection", s) }
   let counts = (game.debugState["counts"] as? [String: Int]) ?? [:]
   let labels = hands.map(HandDetector.label)
   let exp = expect[name] ?? "?"

@@ -36,6 +36,27 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   private var shotRenderer: SCNRenderer?
   private var rightBgBusy = false
   private var rendererChecked = false, rendererFailed = false
+  private var lat = Latency()
+  private var maxTickGap: Double = 0
+  /// time between pictures of each eye, written on SceneKit's drawing thread
+  private let eyeLock = NSLock()
+  private var eyeLast: [Int: CFTimeInterval] = [:], eyeMaxGap: [Int: Double] = [:]
+
+  /// latency of the hand results over the last second: average and worst, in ms
+  struct Latency {
+    var n = 0, camSum = 0.0, camMax = 0.0, gameSum = 0.0, gameMax = 0.0
+    mutating func add(camToHand c: Double, handToGame g: Double) {
+      n += 1; camSum += c; camMax = max(camMax, c); gameSum += g; gameMax = max(gameMax, g)
+    }
+    /// numbers for the log, and start the next second
+    mutating func take() -> [String: Any] {
+      defer { self = Latency() }
+      guard n > 0 else { return [:] }
+      let r = { (v: Double) in (v * 10).rounded() / 10 }
+      return ["camToHandMs": r(camSum / Double(n)), "camToHandMaxMs": r(camMax),
+              "handToGameMs": r(gameSum / Double(n)), "handToGameMaxMs": r(gameMax), "detections": n]
+    }
+  }
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -83,8 +104,8 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     hold.minimumPressDuration = 0.8
     addGestureRecognizer(hold)
 
-    hands.onHands = { [weak self] found in self?.handleHands(found) }
-    game.onCount = { [weak self] what in self?.recorder?.cast(what) }
+    hands.onHands = { [weak self] found, frameT, doneT in self?.handleHands(found, frameT: frameT, doneT: doneT) }
+    game.onCount = { [weak self] what, ms in self?.recorder?.cast(what, ms: ms) }
 
     // leaving the app ends the play, so its video is closed and saved; coming back starts a new one
     let nc = NotificationCenter.default
@@ -169,6 +190,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     let t0 = CACurrentMediaTime()
     let t = link.timestamp
     let dt = lastTick > 0 ? min(0.1, t - lastTick) : 1.0 / 60
+    if lastTick > 0 { maxTickGap = max(maxTickGap, (t - lastTick) * 1000) }
     lastTick = t
     if dt > 0 { fps = fps == 0 ? 1 / dt : fps * 0.95 + (1 / dt) * 0.05 }
     if let pov = left.pointOfView {
@@ -195,6 +217,14 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
         state["rightBg"] = !rightBackground.isHidden
         state["heat"] = ["nominal", "fair", "serious", "critical"][min(3, ProcessInfo.processInfo.thermalState.rawValue)]
         if let d = game.targetDistance { state["targetDistance"] = Recorder.r2(d) }
+        for (k, v) in lat.take() { state[k] = v }
+        state["maxTickGapMs"] = (maxTickGap * 10).rounded() / 10
+        maxTickGap = 0
+        eyeLock.lock()
+        state["leftEyeMaxGapMs"] = ((eyeMaxGap[0] ?? 0) * 10).rounded() / 10
+        state["rightEyeMaxGapMs"] = ((eyeMaxGap[1] ?? 0) * 10).rounded() / 10
+        eyeMaxGap = [:]
+        eyeLock.unlock()
         rec.writeState(state, stats: game.statsText, now: t)
       }
       if rec.wantsShot(t), let frame = left.session.currentFrame {
@@ -266,7 +296,13 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
 
   // ---------- right eye: same camera, moved sideways ----------
   func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
-    guard (renderer as AnyObject) === right, let pov = left.pointOfView else { return }
+    let eye = (renderer as AnyObject) === right ? 1 : 0
+    let now = CACurrentMediaTime()
+    eyeLock.lock()
+    if let last = eyeLast[eye] { eyeMaxGap[eye] = max(eyeMaxGap[eye] ?? 0, (now - last) * 1000) }
+    eyeLast[eye] = now
+    eyeLock.unlock()
+    guard eye == 1, let pov = left.pointOfView else { return }
     if let cam = pov.camera, rightEye.camera !== cam { rightEye.camera = cam }
     var shift = matrix_identity_float4x4
     shift.columns.3 = simd_float4(eyeGap, 0, 0, 1)
@@ -354,8 +390,9 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     return game.camPos + dir * depth
   }
 
-  private func handleHands(_ found: [Hand]) {
+  private func handleHands(_ found: [Hand], frameT: CFTimeInterval, doneT: CFTimeInterval) {
     guard running, let frame = left.session.currentFrame else { return }
+    lat.add(camToHand: (doneT - frameT) * 1000, handToGame: (CACurrentMediaTime() - doneT) * 1000)
     var target: (pic: CGPoint, world: simd_float3, picRadius: CGFloat)?
     if let tc = game.aimTarget, let pic = picturePoint(tc, frame),
        let edge = picturePoint(tc + game.camRight * Game.faceRadius, frame) {

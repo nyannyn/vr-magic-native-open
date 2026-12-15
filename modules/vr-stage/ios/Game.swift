@@ -14,9 +14,9 @@ final class Game {
   // ---------- numbers to tune ----------
   static let maxHp: Float = 100, maxMp: Float = 100, mpPerSec: Float = 8
   static let laserStartCost: Float = 4, laserMpPerSec: Float = 18, laserDps: Float = 22
-  static let laserHold: Double = 0.3, laserGrace: Double = 0.2, laserCooldown: Double = 0.5
-  static let fireCost: Float = 15, fireDamage: Float = 15, fireSpeed: Float = 7, fireHold: Double = 0.25, fireCooldown: Double = 0.9
-  static let shieldCost: Float = 25, shieldSecs: Double = 3, shieldHold: Double = 0.35, shieldCooldown: Double = 4
+  static let laserGrace: Double = 0.2, laserCooldown: Double = 0.5
+  static let fireCost: Float = 15, fireDamage: Float = 15, fireSpeed: Float = 7, fireCooldown: Double = 0.9
+  static let shieldCost: Float = 25, shieldSecs: Double = 3, shieldCooldown: Double = 4
   static let targetShot: Float = 8, minTargetDistance: Float = 1.0
 
   private(set) var hp: Float = Game.maxHp
@@ -45,10 +45,10 @@ final class Game {
   private let beamOuter = SCNCylinder(radius: 0.022, height: 1)
   private let beamCoreNode = SCNNode(), beamOuterNode = SCNNode()
   private let beamHit: SCNNode
-  private var beamOn = false, beamCandT: Double = 0, beamLastSeen: Double = 0, beamCoolUntil: Double = 0, beamTick: Float = 0
+  private var beamOn = false, beamLastSeen: Double = 0, beamCoolUntil: Double = 0, beamTick: Float = 0
   private var beamFrom = simd_float3(0, 0, 0), beamDir = simd_float3(0, 0, -1)
 
-  private var fistT: Double = 0, fireCoolUntil: Double = 0, palmT: Double = 0
+  private var fireCoolUntil: Double = 0
   private var hudT: Float = 0
 
   /// the game's clock; the Mac test replaces it to step time by hand
@@ -58,10 +58,11 @@ final class Game {
   /// counts for test reports and the play log
   private(set) var counts: [String: Int] = [:]
   /// told about every spell cast and every hit, for the play log and its key pictures
-  var onCount: ((String) -> Void)?
-  private func count(_ k: String) {
+  /// the second value is the ms from the gesture's first detection to the cast, when known
+  var onCount: ((String, Double?) -> Void)?
+  private func count(_ k: String, ms: Double? = nil) {
     counts[k, default: 0] += 1
-    onCount?(k)
+    onCount?(k, ms)
   }
   /// a snapshot of the game for logs
   var debugState: [String: Any] {
@@ -78,6 +79,7 @@ final class Game {
     scene.rootNode.addChildNode(rig)
     buildTarget()
     buildBeam()
+    buildCharge()
     haptic.prepare()
   }
 
@@ -294,10 +296,10 @@ final class Game {
     return n
   }
 
-  private func castFireball(from origin: simd_float3?) {
+  private func castFireball(from origin: simd_float3?, ms: Double? = nil) {
     if mp < Game.fireCost { say("魔力不夠（火球要 \(Int(Game.fireCost))）"); return }
     mp -= Game.fireCost
-    count("fireball")
+    count("fireball", ms: ms)
     let color = UIColor(red: 1, green: 0.42, blue: 0.1, alpha: 1)
     let start = origin ?? (camPos + camForward * 0.4 - camUp * 0.15)
     // thrown forward; if the target is roughly ahead (within 35 degrees) it flies to the target
@@ -367,14 +369,14 @@ final class Game {
     }
   }
 
-  private func raiseShield() {
+  private func raiseShield(ms: Double? = nil) {
     let t = Game.now()
     if t < shieldUntil || t < shieldCoolUntil { return }
     if mp < Game.shieldCost { say("魔力不夠（護盾要 \(Int(Game.shieldCost))）"); return }
     mp -= Game.shieldCost
     shieldUntil = t + Game.shieldSecs
     shieldCoolUntil = t + Game.shieldCooldown
-    count("shield")
+    count("shield", ms: ms)
     let blue = UIColor(red: 0.44, green: 0.66, blue: 1, alpha: 1)
     // only thin rims around the edge of the view, so the room stays visible through it
     let shield = SCNNode()
@@ -420,13 +422,13 @@ final class Game {
     scene.rootNode.addChildNode(beam)
   }
 
-  private func startBeam(from: simd_float3, dir: simd_float3) {
+  private func startBeam(from: simd_float3, dir: simd_float3, ms: Double? = nil) {
     let t = Game.now()
     if beamOn || t < beamCoolUntil { return }
     if mp < Game.laserStartCost { say("魔力不夠，雷射射不出來"); return }
     mp -= Game.laserStartCost
     beamOn = true
-    count("laser")
+    count("laser", ms: ms)
     beamTick = 0
     beamFrom = from
     beamDir = dir
@@ -438,7 +440,6 @@ final class Game {
   private func stopBeam() {
     if !beamOn { return }
     beamOn = false
-    beamCandT = 0
     beamCoolUntil = Game.now() + Game.laserCooldown
     beam.isHidden = true
   }
@@ -485,42 +486,104 @@ final class Game {
   }
 
   // ---------- hands -> spells ----------
-  /// the last time each gesture was seen, so one picture the detector misreads does not restart a hold
-  private var fistSeen: Double = 0, palmSeen: Double = 0
-  static let gestureGap: Double = 0.2
+  /// A gesture counts when it is in 3 of the last 4 detections, so one misread picture neither starts
+  /// nor breaks it. At 60 detections a second that is about 50 ms, instead of holding it for a set time.
+  static let voteOf = 4, voteNeed = 3
+  private var recent: [String] = []
+  /// when the gesture of the current run was first seen, for the cast latency in the log
+  private var firstSeen: [String: Double] = [:]
+  /// a small light where the spell is about to come from, shown from the first detection (costs nothing)
+  private var chargeGlows: [String: SCNNode] = [:]
+  private var chargeShown = ""
 
+  private func buildCharge() {
+    for (k, c) in [("point", UIColor(red: 1, green: 0.4, blue: 0.55, alpha: 1)),
+                   ("fist", UIColor(red: 1, green: 0.6, blue: 0.2, alpha: 1)),
+                   ("palm", UIColor(red: 0.44, green: 0.66, blue: 1, alpha: 1))] {
+      let g = Game.glow(c, size: 0.07)
+      g.isHidden = true
+      scene.rootNode.addChildNode(g)
+      chargeGlows[k] = g
+    }
+  }
+
+  /// show the charge light for `kind` at `at`, growing with how many of the last detections agree
+  private func showCharge(_ kind: String, at: simd_float3?, votes: Int) {
+    for (k, g) in chargeGlows where k != kind { g.isHidden = true }
+    chargeShown = kind
+    guard let g = chargeGlows[kind] else { return }
+    g.simdPosition = at ?? (camPos + camForward * 0.6)
+    g.simdScale = simd_float3(repeating: 0.6 + 0.25 * Float(votes))
+    g.isHidden = false
+  }
+
+  private func hideCharge() {
+    if chargeShown.isEmpty { return }
+    chargeShown = ""
+    for g in chargeGlows.values { g.isHidden = true }
+  }
+
+  /// ms from the first detection of this gesture's run to now, for the log
+  private func castMs(_ kind: String) -> Double? {
+    firstSeen[kind].map { ((Game.now() - $0) * 1000).rounded() }
+  }
+
+  /// one hand detection
   func hands(_ h: HandIntent) {
     let t = Game.now()
-    if hp <= 0 { return }
+    if hp <= 0 { hideCharge(); return }
+    let kind = h.aim != nil ? "point" : h.fist ? "fist" : h.palm ? "palm" : "other"
+    recent.append(kind)
+    if recent.count > Game.voteOf { recent.removeFirst(recent.count - Game.voteOf) }
+    for k in ["point", "fist", "palm"] {
+      if !recent.contains(k) { firstSeen[k] = nil } else if firstSeen[k] == nil { firstSeen[k] = t }
+    }
+    let votes = recent.filter { $0 == kind }.count
+    let agreed = votes >= Game.voteNeed
+
     if let aim = h.aim {
       beamLastSeen = t
       if beamOn {
         // smooth so the beam does not shake
         beamFrom = simd_mix(beamFrom, aim.from, simd_float3(repeating: 0.5))
         beamDir = simd_normalize(simd_mix(beamDir, aim.dir, simd_float3(repeating: 0.45)))
+        hideCharge()
+      } else if agreed {
+        let ms = castMs("point")
+        hideCharge()
+        startBeam(from: aim.from, dir: aim.dir, ms: ms)
       } else {
-        if beamCandT == 0 { beamCandT = t }
-        if t - beamCandT >= Game.laserHold { startBeam(from: aim.from, dir: aim.dir) }
+        showCharge("point", at: aim.from, votes: votes)
       }
-      fistT = 0
-      palmT = 0
       return
     }
-    if t - beamLastSeen > Game.gestureGap { beamCandT = 0 }
     if h.fist {
-      fistSeen = t
-      if fistT == 0 { fistT = t }
-      if t - fistT >= Game.fireHold && t >= fireCoolUntil {
+      if agreed && t >= fireCoolUntil {
         fireCoolUntil = t + Game.fireCooldown
-        fistT = t + 0.4 // open the hand or hold a little longer for the next one
-        castFireball(from: h.fistAt)
+        let ms = castMs("fist")
+        hideCharge()
+        castFireball(from: h.fistAt, ms: ms)
+        firstSeen["fist"] = t // the next one, while still held, is timed from here
+      } else if t < fireCoolUntil {
+        hideCharge()
+      } else {
+        showCharge("fist", at: h.fistAt, votes: votes)
       }
-    } else if t - fistSeen > Game.gestureGap { fistT = 0 }
+      return
+    }
     if h.palm {
-      palmSeen = t
-      if palmT == 0 { palmT = t }
-      if t - palmT >= Game.shieldHold { raiseShield() }
-    } else if t - palmSeen > Game.gestureGap { palmT = 0 }
+      if agreed && t >= shieldUntil && t >= shieldCoolUntil {
+        let ms = castMs("palm")
+        hideCharge()
+        raiseShield(ms: ms)
+      } else if t < shieldUntil || t < shieldCoolUntil {
+        hideCharge()
+      } else {
+        showCharge("palm", at: nil, votes: votes)
+      }
+      return
+    }
+    hideCharge()
   }
 
   // ---------- every frame ----------

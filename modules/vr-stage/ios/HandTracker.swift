@@ -9,7 +9,8 @@ final class HandTracker {
   private var busy = false
   private let request = HandDetector.makeRequest()
 
-  var onHands: (([Hand]) -> Void)?
+  /// hands found, with when the camera took the picture and when detection finished (CACurrentMediaTime clock)
+  var onHands: (([Hand], _ frameT: CFTimeInterval, _ doneT: CFTimeInterval) -> Void)?
   /// milliseconds per detection (smoothed) and detections per second
   private(set) var ms: Double = 0
   private(set) var rate: Double = 0
@@ -20,6 +21,7 @@ final class HandTracker {
     if busy { return }
     busy = true
     let buffer = frame.capturedImage
+    let frameT = frame.timestamp // same clock as CACurrentMediaTime
     let w = CGFloat(CVPixelBufferGetWidth(buffer)), h = CGFloat(CVPixelBufferGetHeight(buffer))
     let aspect = h > 0 ? w / h : 4.0 / 3.0
     queue.async { [weak self] in
@@ -38,7 +40,7 @@ final class HandTracker {
         }
         self.lastDone = t1
         self.busy = false
-        self.onHands?(hands)
+        self.onHands?(hands, frameT, t1)
       }
     }
   }
