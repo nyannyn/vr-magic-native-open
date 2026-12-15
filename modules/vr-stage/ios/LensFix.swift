@@ -133,15 +133,15 @@ enum LensFix {
     return p.x >= 0.0 && p.y >= 0.0 && p.x <= 1.0 && p.y <= 1.0;
   }
 
+  // SceneKit fills this from the technique's symbols by the names of the fields
+  struct LensSymbols { float4 lensA; float4 lensB; float4 warpX; float4 warpY; float4 warpZ; float4 warpT; };
+
   fragment half4 lens_fragment(LensVertexOut in [[stage_in]],
-                               texture2d<float, access::sample> colorSampler [[texture(0)]],
-                               constant float4 &lensA [[buffer(0)]],
-                               constant float4 &lensB [[buffer(1)]],
-                               constant float4 &warpX [[buffer(2)]],
-                               constant float4 &warpY [[buffer(3)]],
-                               constant float4 &warpZ [[buffer(4)]],
-                               constant float4 &warpT [[buffer(5)]]) {
+                               constant LensSymbols &symbols [[buffer(0)]],
+                               texture2d<float, access::sample> colorSampler [[texture(0)]]) {
     constexpr sampler sm(coord::normalized, filter::linear, address::clamp_to_edge);
+    float4 lensA = symbols.lensA, lensB = symbols.lensB;
+    float4 warpX = symbols.warpX, warpY = symbols.warpY, warpZ = symbols.warpZ, warpT = symbols.warpT;
     float2 per = lensB.xy;
     float2 q = (in.uv - lensA.xy) / per;
     float r2 = dot(q, q);
