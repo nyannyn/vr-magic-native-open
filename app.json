@@ -8,20 +8,28 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "newArchEnabled": true,
-    "splash": { "backgroundColor": "#000000" },
+    "splash": {
+      "backgroundColor": "#000000"
+    },
     "ios": {
       "supportsTablet": false,
       "requireFullScreen": true,
       "bundleIdentifier": "com.nyannyn.vrmagic",
-      "buildNumber": "1",
       "infoPlist": {
         "NSCameraUsageDescription": "VR 眼鏡要用後鏡頭看到你前面的空間，並辨識你的手勢來施法。畫面只在手機上處理，不會上傳。",
         "ITSAppUsesNonExemptEncryption": false,
-        "UIRequiredDeviceCapabilities": ["arkit"],
+        "UIRequiredDeviceCapabilities": [
+          "arkit"
+        ],
         "UIStatusBarHidden": true,
         "UIViewControllerBasedStatusBarAppearance": false
       }
     },
-    "plugins": []
+    "plugins": [],
+    "extra": {
+      "eas": {
+        "projectId": "0a4baf2a-a2e1-4cfc-9036-83b3187e802b"
+      }
+    }
   }
 }
