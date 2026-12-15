@@ -66,6 +66,8 @@ jobs:
       EXPO_ASC_KEY_ID: K63J44R459
       EXPO_ASC_ISSUER_ID: a171e6de-120e-4750-9900-b8dc5eb89430
       EXPO_APPLE_TEAM_ID: 24AD9R4PQ2
+      # 只影響是否當企業內部發佈；個人或公司帳號在這裡結果一樣
+      EXPO_APPLE_TEAM_TYPE: INDIVIDUAL
     steps:
       - uses: actions/checkout@v4
 
