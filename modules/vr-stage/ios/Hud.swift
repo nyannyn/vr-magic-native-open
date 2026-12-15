@@ -44,11 +44,15 @@ final class Hud {
     return s
   }
 
-  /// put the text where the lenses show it well: a bit below and above the middle
+  /// left and right eye: where the lens centre is across the eye's picture (0...1). The text goes there so both eyes'
+  /// text lines up through the lenses like the rest of the picture. Other scenes (the recording) stay in the middle.
+  var lensX: [CGFloat] = []
+
+  /// put the text where the lenses show it well: a bit below and above the lens centre
   func layout(size: CGSize) {
-    for e in eyes {
+    for (i, e) in eyes.enumerated() {
       e.scene.size = size
-      let cx = size.width / 2, cy = size.height / 2
+      let cx = size.width * (i < lensX.count ? lensX[i] : 0.5), cy = size.height / 2
       e.bars.position = CGPoint(x: cx, y: cy - size.height * 0.30)
       e.line.position = CGPoint(x: cx, y: cy - size.height * 0.36)
       e.stats.position = CGPoint(x: cx, y: cy - size.height * 0.41)

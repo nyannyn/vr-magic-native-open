@@ -195,6 +195,13 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
       if left.technique != nil { left.technique = nil }
       if right.technique != nil { right.technique = nil }
     }
+    let xs: [CGFloat] = live.isEmpty ? [] : [0, 1].map {
+      CGFloat(LensUniforms.make(lens, eye: $0, viewSize: left.bounds.size, screenWidth: bounds.width, pointsPerMm: pointsPerMm).a.x)
+    }
+    if xs != game.hud.lensX {
+      game.hud.lensX = xs
+      game.hud.layout(size: left.bounds.size)
+    }
     lensLock.lock()
     liveTech = live
     lensOn = !live.isEmpty
