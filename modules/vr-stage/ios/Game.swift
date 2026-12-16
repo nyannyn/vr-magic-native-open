@@ -705,7 +705,7 @@ final class Game {
     let color: UIColor
     if t < msgUntil { line = msg; color = UIColor(red: 1, green: 0.83, blue: 0.42, alpha: 1) }
     else if beamOn { line = "雷射中　手放下就停（每秒 −\(Int(Game.laserMpPerSec)) 魔力）"; color = UIColor(red: 1, green: 0.56, blue: 0.64, alpha: 1) }
-    else if !targetPlaced { line = "看著桌面或地板，點一下螢幕放練習靶"; color = UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1) }
+    else if !targetPlaced { line = "看看四周的地板或桌面，畫面穩定後練習靶會自己出現"; color = UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1) }
     else { line = "食指指著＝雷射　握拳再張開或丟出去＝火球　張開手掌＝護盾"; color = UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1) }
     hud.set(bars: bars, line: line, lineColor: color, stats: statsText)
   }

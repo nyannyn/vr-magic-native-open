@@ -41,7 +41,14 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   private var lastTick: CFTimeInterval = 0
   private var fps: Double = 0
   private var running = false
-  private var autoPlaceAsked = false
+  // the practice target appears by itself once the room is tracked well and the head is still for a moment
+  private var planeCount = 0
+  private var trackedSince: CFTimeInterval?
+  private var stillSince: CFTimeInterval?
+  private var lastLook: (t: CFTimeInterval, f: simd_float3)?
+  /// tracking good this long, head still this long (under `stillDegPerSec`), and a floor or table found;
+  /// with no surface after `noSurfaceSecs` of good tracking the target goes 2 m ahead
+  static let trackedSecs: Double = 1.0, stillSecs: Double = 0.5, stillDegPerSec: Float = 25, noSurfaceSecs: Double = 6
   private lazy var ciContext = CIContext(options: [.cacheIntermediates: false])
   private let bgQueue = DispatchQueue(label: "vrstage.rightbg", qos: .userInitiated)
   private var recorder: Recorder?
@@ -152,8 +159,6 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     addSubview(rightBackground)
     addSubview(right)
 
-    let tap = UITapGestureRecognizer(target: self, action: #selector(onTap))
-    addGestureRecognizer(tap)
     let hold = UILongPressGestureRecognizer(target: self, action: #selector(onHold(_:)))
     hold.minimumPressDuration = 0.8
     addGestureRecognizer(hold)
@@ -304,6 +309,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     link = l
     startT = CACurrentMediaTime()
     eyeChecked = false
+    planeCount = 0; trackedSince = nil; stillSince = nil; lastLook = nil
     targetChecked = false
     if techError?.hasPrefix("eyes not mirrored") == true { techError = nil }
     if calibrate {
@@ -350,6 +356,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
       game.statsText = String(format: "%.0f fps｜手 %.0f 次/秒 %.0f ms", fps, hs.rate, hs.ms)
     }
     if running { takeHands() }
+    watchForTarget(t)
     // the 眼鏡設定 screen records nothing; its flag may arrive just after the view starts
     if running, recorder == nil, !calibrate, t - startT > 0.3 {
       recorder = Recorder()
@@ -673,13 +680,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     DispatchQueue.main.async { [weak self] in
       guard let self = self else { return }
       self.recorder?.event("plane", ["count": planes.count, "y": ys])
-      guard !self.game.targetPlaced, !self.autoPlaceAsked else { return }
-      self.autoPlaceAsked = true
-      // found a table or the floor: put the target there by itself if nobody taps
-      DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-        guard let self = self, !self.game.targetPlaced else { return }
-        self.placeAtCenter()
-      }
+      self.planeCount += planes.count
     }
   }
 
@@ -725,23 +726,50 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   }
 
   // ---------- touches ----------
-  private func placeAtCenter() {
-    let center = CGPoint(x: left.bounds.midX, y: left.bounds.midY)
-    if let q = left.raycastQuery(from: center, allowing: .estimatedPlane, alignment: .horizontal),
-       let hit = left.session.raycast(q).first {
-      let p = simd_make_float3(hit.worldTransform.columns.3)
-      game.placeTarget(at: p)
-      // the surface may be closer than 1 m; the target is then moved back, so both are logged
-      recorder?.event("target", ["on": "plane", "surface": Recorder.r2(simd_distance(game.camPos, p)),
-                                 "distance": Recorder.r2(game.targetDistance ?? 0)])
+  /// Look for a floor or table spot from the middle of the view and a little below it; take the one nearest
+  /// 1.8 m away that is between 1 and 3.5 m, or else the nearest one (moved back to 1 m), or else 2 m ahead.
+  private func placeAtCenter(trackedFor: Double = 0) {
+    let b = left.bounds
+    var hits: [(p: simd_float3, d: Float, kind: String)] = []
+    for fy in [0.5, 0.62, 0.74, 0.4] as [CGFloat] {
+      let pt = CGPoint(x: b.midX, y: b.height * fy)
+      for (allow, kind) in [(ARRaycastQuery.Target.existingPlaneGeometry, "plane"), (.estimatedPlane, "estimated")] {
+        if let q = left.raycastQuery(from: pt, allowing: allow, alignment: .horizontal), let hit = left.session.raycast(q).first {
+          let p = simd_make_float3(hit.worldTransform.columns.3)
+          hits.append((p, simd_length(simd_float2(p.x - game.camPos.x, p.z - game.camPos.z)), kind))
+          break
+        }
+      }
+    }
+    let good = hits.filter { $0.d >= Game.minTargetDistance && $0.d <= 3.5 }
+    var o: [String: Any] = ["trackedSecs": Recorder.r2(Float(trackedFor)), "planes": planeCount, "spotsFound": hits.count]
+    if let h = good.min(by: { abs($0.d - 1.8) < abs($1.d - 1.8) }) ?? hits.min(by: { $0.d < $1.d }) {
+      game.placeTarget(at: h.p)
+      // a surface closer than 1 m moves the target back, so both are logged
+      o["on"] = h.kind; o["surface"] = Recorder.r2(h.d)
     } else {
       game.placeTargetAhead()
-      recorder?.event("target", ["on": "ahead", "distance": Recorder.r2(game.targetDistance ?? 0)])
+      o["on"] = "ahead"
     }
+    o["distance"] = Recorder.r2(game.targetDistance ?? 0)
+    recorder?.event("target", o)
+    game.say("練習靶出現了", secs: 1.5)
   }
 
-  @objc private func onTap() {
-    placeAtCenter()
+  /// every refresh until the target is up: is the room tracked well and the head still? then place it
+  private func watchForTarget(_ t: CFTimeInterval) {
+    guard running, !calibrate, !game.targetPlaced, let frame = left.session.currentFrame else { return }
+    if case .normal = frame.camera.trackingState { trackedSince = trackedSince ?? t } else { trackedSince = nil; stillSince = nil }
+    let f = -simd_normalize(simd_make_float3(frame.camera.transform.columns.2))
+    if let l = lastLook, t > l.t {
+      let deg = acos(max(-1, min(1, simd_dot(f, l.f)))) * 180 / .pi
+      if deg / Float(t - l.t) < VrStageView.stillDegPerSec { stillSince = stillSince ?? t } else { stillSince = nil }
+    }
+    lastLook = (t, f)
+    guard let tr = trackedSince, let st = stillSince,
+          t - tr >= VrStageView.trackedSecs, t - st >= VrStageView.stillSecs,
+          planeCount > 0 || t - tr >= VrStageView.noSurfaceSecs else { return }
+    placeAtCenter(trackedFor: t - tr)
   }
 
   @objc private func onHold(_ g: UILongPressGestureRecognizer) {
