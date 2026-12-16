@@ -93,9 +93,11 @@ final class Recorder {
   }
 
   /// called with every hand result; logs only when the gesture changes
-  func note(hands: [Hand], intent: HandIntent) {
+  func note(hands: [Hand], seen: Int = 1, intent: HandIntent) {
     let g = hands.map(HandDetector.label).joined(separator: "+")
-    let now = g.isEmpty ? "none" : g
+    // other people's hands in the picture are left out of the game; the log says how many there were
+    let others = seen - hands.count
+    let now = (g.isEmpty ? "none" : g) + (others > 0 ? " (+\(others) 別人)" : "")
     if now != lastGesture {
       lastGesture = now
       var o: [String: Any] = ["type": "gesture", "hands": now]
@@ -106,7 +108,7 @@ final class Recorder {
       }
       write(o)
       let unread = !hands.isEmpty && hands.allSatisfy { HandDetector.label($0) == "other" }
-      if !unread && now != "none" && t - lastGestureKey >= 0.5 {
+      if !unread && !g.isEmpty && t - lastGestureKey >= 0.5 {
         lastGestureKey = t
         markKey("手勢 \(now)")
       }

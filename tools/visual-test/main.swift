@@ -42,6 +42,7 @@ let video = PlayVideo(url: outDir.appendingPathComponent("play.mp4"))
 var videoT = 0.0
 var keyShots: [KeyShot] = []
 var aimProblems: [String] = []
+var sampleHand: Hand?
 var logLines: [String] = []
 
 func ray(_ p: CGPoint, aspect: Float, cam: simd_float4x4) -> simd_float3 {
@@ -60,8 +61,12 @@ for file in files.filter({ ["jpg", "jpeg", "png"].contains($0.pathExtension.lowe
 
   // hands, timed like on the phone
   let t0 = CFAbsoluteTimeGetCurrent()
-  let hands = HandDetector.detect(VNImageRequestHandler(cgImage: cg, orientation: .up, options: [:]),
-                                  request: HandDetector.makeRequest(), aspect: w / h)
+  let seenHands = HandDetector.detect(VNImageRequestHandler(cgImage: cg, orientation: .up, options: [:]),
+                                      request: HandDetector.makeRequest(), aspect: w / h)
+  var ownPick = OwnHand()
+  let hands = ownPick.pick(seenHands, t: 0).map { [$0] } ?? []
+  print(name, "hands seen", seenHands.count, "own", hands.map(HandDetector.label))
+  if name == "pointing_up", let h = hands.first { sampleHand = h }
   let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
 
   let game = Game()
@@ -238,6 +243,38 @@ for file in files.filter({ ["jpg", "jpeg", "png"].contains($0.pathExtension.lowe
                         beamOnAtShot: beamAtShot, aimFrom: intent.aim.map { r3($0.from) }, aimDir: intent.aim.map { r3($0.dir) },
                         pass: pass, picture: picName))
   print(name, "expected", exp, "hands", labels, "counts", counts, "pass", pass as Any)
+}
+
+// own hand: her big hand low in the view (fingers up) against a smaller hand high up with its fingers pointing
+// down, like someone across a counter; her hand must be picked, and kept while it drops out for a moment
+if let base = sampleHand {
+  func moved(_ h: Hand, scale: CGFloat, to c: CGPoint, flip: Bool) -> Hand {
+    let m = OwnHand.middle(h)
+    var p = h.pts
+    for (k, v) in p {
+      let dx = (v.x - m.x) * scale, dy = (v.y - m.y) * scale * (flip ? -1 : 1)
+      p[k] = CGPoint(x: c.x + dx, y: c.y + dy)
+    }
+    return Hand(pts: p, aspect: h.aspect)
+  }
+  let mine = moved(base, scale: 1.0, to: CGPoint(x: 0.45, y: 0.7), flip: false)
+  let theirs = moved(base, scale: 0.6, to: CGPoint(x: 0.85, y: 0.3), flip: true)
+  let theirsBig = moved(base, scale: 0.85, to: CGPoint(x: 0.85, y: 0.35), flip: true)
+  var o = OwnHand()
+  var got: [String] = []
+  let frames: [[Hand]] = [[theirs, mine], [mine, theirs], [theirsBig, mine], [theirs], [theirs], [theirsBig], [mine, theirs], [theirs, mine]]
+  for (i, f) in frames.enumerated() {
+    let p = o.pick(f, t: Double(i) * 0.05)
+    got.append(p == nil ? "-" : abs(OwnHand.middle(p!).y - 0.7) < 0.05 ? "mine" : "theirs")
+  }
+  let want = ["mine", "mine", "mine", "-", "-", "-", "mine", "mine"]
+  print("own hand:", got, got == want ? "ok" : "WRONG")
+  if got != want { aimProblems.append("own hand: picked \(got), wanted \(want)") }
+  // nobody else around: a lone hand is hers, after a long gap too
+  var lone = OwnHand()
+  if lone.pick([theirs], t: 0) == nil { aimProblems.append("own hand: a lone hand was not picked") }
+} else {
+  aimProblems.append("own hand: no pointing hand found in the photos to test with")
 }
 
 // the target never stands closer than 1 m, even when the surface hit is right under the phone

@@ -355,6 +355,9 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
       let hs = hands.stats()
       game.statsText = String(format: "%.0f fps｜手 %.0f 次/秒 %.0f ms", fps, hs.rate, hs.ms)
     }
+    if running, let f = left.session.currentFrame {
+      hands.setToView(f.displayTransform(for: orientation, viewportSize: CGSize(width: 1, height: 1)))
+    }
     if running { takeHands() }
     watchForTarget(t)
     // the 眼鏡設定 screen records nothing; its flag may arrive just after the view starts
@@ -719,7 +722,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     let now = CACurrentMediaTime()
     for r in results {
       lat.add(camToHand: (r.doneT - r.frameT) * 1000, handToGame: (now - r.doneT) * 1000)
-      recorder?.note(hands: r.hands, intent: r.intent)
+      recorder?.note(hands: r.hands, seen: r.seen, intent: r.intent)
       game.hands(r.intent, pictureT: r.frameT)
     }
     lastHands = results[results.count - 1].hands

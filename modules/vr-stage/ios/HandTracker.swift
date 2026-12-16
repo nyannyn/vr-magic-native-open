@@ -11,7 +11,9 @@ extension CameraGeometry {
 
 /// One hand detection, ready for the game.
 struct HandResult {
+  /// the player's own hand (at most one); `seen` counts every hand in the picture, others' included
   let hands: [Hand]
+  let seen: Int
   let intent: HandIntent
   /// when the camera took the picture, and when detection finished (CACurrentMediaTime clock)
   let frameT: CFTimeInterval
@@ -30,6 +32,13 @@ final class HandTracker {
   private var box: [HandResult] = []
   private var target: simd_float3?
   private let request = HandDetector.makeRequest()
+  private var own = OwnHand() // used on the hands queue only
+  private var toView: CGAffineTransform = .identity
+
+  /// how camera picture points map into the player's view (set by the main thread when the view knows it)
+  func setToView(_ t: CGAffineTransform) {
+    lock.lock(); toView = t; lock.unlock()
+  }
 
   /// milliseconds per detection (smoothed) and detections per second (smoothed)
   private(set) var ms: Double = 0
@@ -47,6 +56,7 @@ final class HandTracker {
     if busy { lock.unlock(); return }
     busy = true
     let tc = target
+    let tv = toView
     lock.unlock()
     let buffer = frame.capturedImage
     let frameT = frame.timestamp // same clock as CACurrentMediaTime
@@ -58,7 +68,9 @@ final class HandTracker {
       let t0 = CACurrentMediaTime()
       // the picture is used as it comes from the sensor (landscape), so the points match ARKit's image coordinates
       let handler = VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .up, options: [:])
-      let hands = HandDetector.detect(handler, request: self.request, aspect: aspect)
+      let all = HandDetector.detect(handler, request: self.request, aspect: aspect)
+      self.own.toView = tv
+      let hands = self.own.pick(all, t: frameT).map { [$0] } ?? []
       var aimTarget: (pic: CGPoint, world: simd_float3, picRadius: CGFloat)?
       if let tc = tc, let pic = cam.picture(tc) {
         let right = simd_normalize(simd_make_float3(cam.transform.columns.0))
@@ -76,7 +88,7 @@ final class HandTracker {
         self.rate = self.rate == 0 ? r : self.rate * 0.9 + r * 0.1
       }
       self.lastDone = t1
-      self.box.append(HandResult(hands: hands, intent: intent, frameT: frameT, doneT: t1))
+      self.box.append(HandResult(hands: hands, seen: all.count, intent: intent, frameT: frameT, doneT: t1))
       if self.box.count > 8 { self.box.removeFirst(self.box.count - 8) }
       self.busy = false
       self.lock.unlock()

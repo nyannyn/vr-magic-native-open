@@ -58,7 +58,8 @@ struct Hand {
 enum HandDetector {
   static func makeRequest() -> VNDetectHumanHandPoseRequest {
     let r = VNDetectHumanHandPoseRequest()
-    r.maximumHandCount = 1 // the game reads one gesture at a time; looking for two is slower
+    // up to 3, so that someone else's hand in the picture cannot hide the player's; `OwnHand` then picks hers
+    r.maximumHandCount = 3
     return r
   }
 
@@ -87,5 +88,66 @@ enum HandDetector {
     if h.isFist { return "fist" }
     if h.isOpenPalm { return "palm" }
     return "other"
+  }
+}
+
+/// Picks the player's own hand among the hands in one picture, and keeps to it.
+/// Her own hand is big (at arm's length), low in her view, with the fingers above the wrist (the arm comes in
+/// from below). Someone else's hand across a counter is smaller, often higher, and its fingers point at her.
+/// Once a hand is picked, the hand near the same spot in the next pictures counts more, and while it was seen
+/// in the last `keepSecs` another hand elsewhere has to look clearly more like hers to take over.
+struct OwnHand {
+  /// picture point (0...1, top left) -> point in the player's view (0...1, top left); identity for an upright picture
+  var toView: CGAffineTransform = .identity
+  private var last: (at: CGPoint, score: CGFloat, t: Double)?
+  /// smaller than this (picture heights, across all its points) and a hand is someone further away
+  static let minSize: CGFloat = 0.07
+  static let keepSecs = 0.6, keepNear: CGFloat = 0.18, keepBonus: CGFloat = 1.6, takeOver: CGFloat = 1.25
+
+  /// across the whole hand, in picture heights
+  static func size(_ h: Hand) -> CGFloat {
+    let xs = h.pts.values.map { $0.x * h.aspect }, ys = h.pts.values.map { $0.y }
+    guard let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max() else { return 0 }
+    return hypot(x1 - x0, y1 - y0)
+  }
+
+  static func middle(_ h: Hand) -> CGPoint {
+    let xs = h.pts.values.map { $0.x }, ys = h.pts.values.map { $0.y }
+    guard let x0 = xs.min(), let x1 = xs.max(), let y0 = ys.min(), let y1 = ys.max() else { return .zero }
+    return CGPoint(x: (x0 + x1) / 2, y: (y0 + y1) / 2)
+  }
+
+  /// how much this hand looks like the player's own, before keeping to the last one
+  func looksOwn(_ h: Hand) -> CGFloat {
+    let s = OwnHand.size(h)
+    let v = OwnHand.middle(h).applying(toView)
+    var score = s * (0.7 + 0.3 * min(1, max(0, v.y))) // lower in her view
+    if let w = h.p(.wrist), let m = h.p(.middleMCP) {
+      let wv = w.applying(toView), mv = m.applying(toView)
+      let dx = mv.x - wv.x, dy = mv.y - wv.y
+      let l = hypot(dx, dy)
+      if l > 0.001 { score *= 0.6 + 0.4 * (1 - dy / l) / 2 } // fingers up from the wrist
+    }
+    return score
+  }
+
+  mutating func pick(_ hands: [Hand], t: Double) -> Hand? {
+    let recent = last.flatMap { t - $0.t <= OwnHand.keepSecs ? $0 : nil }
+    var best: (h: Hand, score: CGFloat, at: CGPoint)?
+    for h in hands where OwnHand.size(h) >= OwnHand.minSize {
+      let at = OwnHand.middle(h)
+      var score = looksOwn(h)
+      if let r = recent {
+        if hypot((at.x - r.at.x) * h.aspect, at.y - r.at.y) < OwnHand.keepNear {
+          score *= OwnHand.keepBonus
+        } else if score < r.score * OwnHand.takeOver {
+          continue // her hand just went out of sight for a moment: do not jump to another one
+        }
+      }
+      if best == nil || score > best!.score { best = (h, score, at) }
+    }
+    guard let b = best else { return nil }
+    last = (b.at, looksOwn(b.h), t)
+    return b.h
   }
 }
