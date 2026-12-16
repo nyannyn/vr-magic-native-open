@@ -120,6 +120,9 @@ final class HandOccluder {
   float m = smoothstep(0.35, 0.65, maskTex.sample(s, uv).r);
   float d = depthTex.sample(s, uv).r;
   float a = (d > 0.0 && d < maxDepth) ? m : 0.0;
-  _output.color = float4(rgb * a, a);
+  // Outside her hand the sheet must leave the scene alone. Blending on this
+  // sheet is not reliable in SceneKit, so drop those pixels outright.
+  if (a < 0.5) { discard_fragment(); }
+  _output.color = float4(rgb, 1.0);
   """
 }
