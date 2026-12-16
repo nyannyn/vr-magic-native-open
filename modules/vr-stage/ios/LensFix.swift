@@ -174,13 +174,23 @@ enum LensFix {
   }
   """
 
+  private static let libraryLock = NSLock()
+  private static var cachedLibrary: MTLLibrary?
+  private static var cachedDevice: MTLDevice?
+
   static let symbols = ["lensA", "lensB", "warpX", "warpY", "warpZ", "warpT"]
 
   /// nil when Metal or the shader is not available; the eyes are then drawn without the lens pass
   static func makeTechnique(device: MTLDevice?) -> (SCNTechnique?, String?) {
     guard let device = device else { return (nil, "no Metal device") }
-    let library: MTLLibrary
-    do { library = try device.makeLibrary(source: source, options: nil) } catch { return (nil, "shader: \(error.localizedDescription)") }
+    // the shader is compiled once and shared by both eyes (compiling it took the main thread at the start)
+    libraryLock.lock()
+    if cachedLibrary == nil || cachedDevice !== device {
+      do { cachedLibrary = try device.makeLibrary(source: source, options: nil); cachedDevice = device }
+      catch { libraryLock.unlock(); return (nil, "shader: \(error.localizedDescription)") }
+    }
+    let library = cachedLibrary!
+    libraryLock.unlock()
     var inputs: [String: Any] = ["colorSampler": "lensScene"]
     var syms: [String: Any] = [:]
     for s in symbols { inputs[s] = s; syms[s] = ["type": "vec4"] }

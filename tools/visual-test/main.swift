@@ -289,6 +289,15 @@ do {
     let t = r.technique ?? t0 // the renderer keeps its own copy
     var ls = LensSettings(); ls.distort = 0.8; ls.chroma = 1.5; ls.zoom = 1.1
     let u = LensUniforms.make(ls, eye: 0, viewSize: size, screenWidth: size.width * 2, pointsPerMm: 3.04)
+    // the two lens centres sit mirrored around the screen middle, for every gap the settings allow
+    for mm in stride(from: Float(50), through: 75, by: 5) {
+      var g = ls; g.gapMm = mm
+      for (ew, sw, ppm) in [(CGFloat(437), CGFloat(874), CGFloat(6.04)), (CGFloat(437), CGFloat(874), CGFloat(3.02)), (size.width, size.width * 2, CGFloat(3.04))] {
+        let l = LensUniforms.make(g, eye: 0, viewSize: CGSize(width: ew, height: size.height), screenWidth: sw, pointsPerMm: ppm).a.x
+        let r = LensUniforms.make(g, eye: 1, viewSize: CGSize(width: ew, height: size.height), screenWidth: sw, pointsPerMm: ppm).a.x
+        if abs(l + r - 1) > 0.001 { aimProblems.append(String(format: "lens centres not mirrored at %.0f mm: left %.3f right %.3f", mm, l, r)) }
+      }
+    }
     LensFix.set(t, u)
     let turnR = simd_float3x3(simd_quatf(angle: 3 * .pi / 180, axis: simd_normalize(simd_float3(0.3, 1, 0.1))))
     let tan = SIMD2<Float>(0.55, 0.5)

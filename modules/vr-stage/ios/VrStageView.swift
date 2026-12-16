@@ -22,7 +22,15 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     }
   }
 
+  /// ARKit's own view: runs the session and keeps the camera picture and camera in the shared scene up to date.
+  /// It sits under leftEye and is only seen when the scene has no camera picture of its own (see arShowsLeft).
+  /// With the lens pass on it, the left eye came out moved far to the right (0.1.0 (12)), so both eyes are now
+  /// plain SceneKit views drawn the same way.
   private let left = ARSCNView(frame: .zero)
+  private let leftEye = SCNView(frame: .zero, options: nil)
+  private let leftEyeNode = SCNNode()
+  private var arShowsLeft = false
+  private var eyeChecked = false
   private let right = SCNView(frame: .zero, options: nil)
   private let rightBackground = UIImageView()
   private let rightEye = SCNNode()
@@ -105,6 +113,19 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     left.rendersContinuously = true
     left.antialiasingMode = .none
     left.preferredFramesPerSecond = 60
+    // nobody sees this view's own picture (leftEye covers it), so it draws small
+    left.contentScaleFactor = 1
+
+    leftEye.scene = game.scene
+    leftEye.delegate = self
+    leftEye.isPlaying = true
+    leftEye.rendersContinuously = true
+    leftEye.antialiasingMode = .none
+    leftEye.preferredFramesPerSecond = 60
+    leftEye.backgroundColor = .black
+    leftEyeNode.camera = SCNCamera()
+    game.scene.rootNode.addChildNode(leftEyeNode)
+    leftEye.pointOfView = leftEyeNode
 
     rightBackground.contentMode = .scaleAspectFill
     rightBackground.clipsToBounds = true
@@ -122,10 +143,11 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     game.scene.rootNode.addChildNode(rightEye)
     right.pointOfView = rightEye
 
-    left.overlaySKScene = game.hud.makeScene()
+    leftEye.overlaySKScene = game.hud.makeScene()
     right.overlaySKScene = game.hud.makeScene()
 
     addSubview(left)
+    addSubview(leftEye)
     addSubview(rightBackground)
     addSubview(right)
 
@@ -159,9 +181,11 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   private var lensLog: [String: Any] {
     var o = lens.dict
     o["on"] = liveTech.count == 2
-    o["scale"] = left.contentScaleFactor
+    o["scale"] = leftEye.contentScaleFactor
     o["pointsPerMm"] = (pointsPerMm * 100).rounded() / 100
-    o["eye"] = [Int(left.bounds.width), Int(left.bounds.height)]
+    o["eye"] = [Int(leftEye.bounds.width), Int(leftEye.bounds.height)]
+    o["screen"] = Int(bounds.width)
+    o["arShowsLeft"] = arShowsLeft
     if let e = techError { o["error"] = e }
     return o
   }
@@ -169,13 +193,15 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   /// resolution, lens pass and its numbers for each eye; the lens pass is only used with two eyes
   private func applyLens() {
     let scale = lens.native ? UIScreen.main.nativeScale : min(UIScreen.main.scale, 2)
-    if left.contentScaleFactor != scale {
-      left.contentScaleFactor = scale
+    if leftEye.contentScaleFactor != scale {
+      leftEye.contentScaleFactor = scale
       right.contentScaleFactor = scale
     }
+    let arScale: CGFloat = arShowsLeft ? scale : 1
+    if left.contentScaleFactor != arScale { left.contentScaleFactor = arScale }
     var live: [Int: SCNTechnique] = [:]
-    if stereo && left.bounds.width > 0 && techError == nil {
-      for (i, view) in [(0, left as SCNView), (1, right)] {
+    if stereo && leftEye.bounds.width > 0 && techError == nil && !arShowsLeft {
+      for (i, view) in [(0, leftEye), (1, right)] {
         if view.technique == nil {
           let (t, e) = LensFix.makeTechnique(device: view.device ?? left.device)
           if let t = t { view.technique = t } else {
@@ -192,7 +218,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     }
     if live.count < 2 {
       live = [:]
-      if left.technique != nil { left.technique = nil }
+      if leftEye.technique != nil { leftEye.technique = nil }
       if right.technique != nil { right.technique = nil }
     }
     let xs: [CGFloat] = live.isEmpty ? [] : [0, 1].map {
@@ -225,6 +251,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
       left.frame = b
       right.isHidden = true
     }
+    leftEye.frame = left.frame
     rightBackground.frame = right.frame
     game.hud.layout(size: left.bounds.size)
     applyLens()
@@ -273,6 +300,8 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     l.add(to: .main, forMode: .common)
     link = l
     startT = CACurrentMediaTime()
+    eyeChecked = false
+    if techError?.hasPrefix("eyes not mirrored") == true { techError = nil }
     if calibrate {
       game.say("放進眼鏡看：兩個紅十字要合成一個，格線要直", secs: 30)
     } else {
@@ -322,6 +351,16 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
       recorder = Recorder()
       recorder?.event("lens", lensLog)
     }
+    // the scene normally holds ARKit's camera picture; on a phone where it does not, ARKit's own view shows
+    // the left eye (without the lens pass) and the right eye gets the converted picture behind it
+    let noPicture = running && t - startT > 1 && game.scene.background.contents == nil
+    if noPicture != arShowsLeft {
+      arShowsLeft = noPicture
+      leftEye.isHidden = noPicture
+      applyLens()
+      recorder?.event("lens", lensLog)
+    }
+    if running, !eyeChecked, t - startT > 3 { checkEyes() }
     let want = stereo && game.scene.background.contents == nil
     if rightBackground.isHidden == want { rightBackground.isHidden = !want }
     bgLock.lock(); wantRightBg = want; flipRightBg = orientation == .landscapeLeft; bgLock.unlock()
@@ -420,25 +459,89 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   }
 
   // ---------- right eye: same camera, moved sideways ----------
+  /// 0 = left eye, 1 = right eye, nil = ARKit's own view
+  private func eyeOf(_ renderer: SCNSceneRenderer) -> Int? {
+    let r = renderer as AnyObject
+    if r === right { return 1 }
+    if r === leftEye { return 0 }
+    return nil
+  }
+
   func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
-    let eye = (renderer as AnyObject) === right ? 1 : 0
+    guard let eye = eyeOf(renderer) else { return }
     let now = CACurrentMediaTime()
     eyeLock.lock()
     if let last = eyeLast[eye] { eyeMaxGap[eye] = max(eyeMaxGap[eye] ?? 0, (now - last) * 1000) }
     eyeLast[eye] = now
     eyeLock.unlock()
-    guard eye == 1, let pov = left.pointOfView else { return }
-    if let cam = pov.camera, rightEye.camera !== cam { rightEye.camera = cam }
+    guard let pov = left.pointOfView else { return }
+    let node = eye == 1 ? rightEye : leftEyeNode
+    if let cam = pov.camera, node.camera !== cam { node.camera = cam }
+    if eye == 0 {
+      node.simdWorldTransform = pov.simdWorldTransform
+      return
+    }
     lensLock.lock(); let gap = eyeGapNow; lensLock.unlock()
     var shift = matrix_identity_float4x4
     shift.columns.3 = simd_float4(gap, 0, 0, 1)
-    rightEye.simdWorldTransform = pov.simdWorldTransform * shift
+    node.simdWorldTransform = pov.simdWorldTransform * shift
+  }
+
+  /// Once a play, 3 s in: are the two eye pictures mirror images of each other around the screen's middle?
+  /// The middle of the lit part of each eye is measured; with the lens pass the left one sits as far right of
+  /// its eye's middle as the right one sits left. If not, the lens pass is turned off for this play and logged.
+  private func checkEyes() {
+    eyeChecked = true
+    guard stereo, !arShowsLeft else { return }
+    let s0 = CACurrentMediaTime()
+    let l = VrStageView.litMiddle(leftEye.snapshot()), r = VrStageView.litMiddle(right.snapshot())
+    let took = (CACurrentMediaTime() - s0) * 1000
+    lensLock.lock(); let on = lensOn; lensLock.unlock()
+    var o: [String: Any] = ["leftMiddle": l.map(Recorder.r2) ?? -1, "rightMiddle": r.map(Recorder.r2) ?? -1,
+                            "lensOn": on, "ms": took.rounded()]
+    if on {
+      let w = leftEye.bounds.size
+      o["leftLens"] = Recorder.r2(LensUniforms.make(lens, eye: 0, viewSize: w, screenWidth: bounds.width, pointsPerMm: pointsPerMm).a.x)
+      o["rightLens"] = Recorder.r2(LensUniforms.make(lens, eye: 1, viewSize: w, screenWidth: bounds.width, pointsPerMm: pointsPerMm).a.x)
+    }
+    if let l = l, let r = r {
+      let off = (l - 0.5) + (r - 0.5)
+      o["off"] = Recorder.r2(off)
+      if on && abs(off) > 0.08 {
+        techError = String(format: "eyes not mirrored: left middle %.2f, right middle %.2f", l, r)
+        o["turnedOff"] = true
+        applyLens()
+        game.say("左右眼畫面對不上，這局先關掉鏡片修正", secs: 4)
+      }
+    }
+    recorder?.event("eyeCheck", o)
+  }
+
+  /// middle (0...1 across) of the parts of a picture that are not black, from a 64 x 32 copy
+  static func litMiddle(_ img: UIImage) -> Float? {
+    guard let cg = img.cgImage else { return nil }
+    let w = 64, h = 32
+    var px = [UInt8](repeating: 0, count: w * h * 4)
+    let drawn = px.withUnsafeMutableBytes { buf -> Bool in
+      guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+      ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+      return true
+    }
+    guard drawn else { return nil }
+    var sum = 0.0, n = 0.0
+    for y in 0..<h { for x in 0..<w {
+      let i = (y * w + x) * 4
+      if Int(px[i]) + Int(px[i + 1]) + Int(px[i + 2]) > 30 { sum += (Double(x) + 0.5) / Double(w); n += 1 }
+    } }
+    return n > Double(w * h) / 20 ? Float(sum / n) : nil
   }
 
   /// Just before each eye is drawn: turn its picture by the head turn since the camera took it (when the gyro's
   /// axes have been matched to ARKit's), and pass the lens of the camera and the grid flag to the lens pass.
   func renderer(_ renderer: SCNSceneRenderer, willRenderScene scene: SCNScene, atTime time: TimeInterval) {
-    let eye = (renderer as AnyObject) === right ? 1 : 0
+    guard let eye = eyeOf(renderer) else { return }
     lensLock.lock()
     let tech = liveTech[eye], predict = predictOn, grid = gridOn
     lensLock.unlock()
