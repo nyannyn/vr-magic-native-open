@@ -17,6 +17,11 @@ struct HandIntent {
   var handPic: CGPoint?
   var handSize: CGFloat = 0
   var handAt: simd_float3?
+  /// the open hand: middle of all its points (wrist to fingertips) in the picture (0...1, top left), that point
+  /// in the world at arm's length, and a point at the hand's edge (as far out as its farthest point), for the shield
+  var palmPic: CGPoint?
+  var palmAt: simd_float3?
+  var palmEdgeAt: simd_float3?
 }
 
 /// Turns hands seen in the camera picture into what the game needs, in world positions.
@@ -115,6 +120,15 @@ enum HandAim {
       intent.handPic = CGPoint(x: mid.x * a, y: mid.y)
       intent.handSize = hypot((m.x - w.x) * a, m.y - w.y)
       intent.handAt = world(mid, tipDepth)
+    }
+    if let h = found.first(where: { $0.isOpenPalm }), !h.pts.isEmpty {
+      let xs = h.pts.values.map { $0.x }, ys = h.pts.values.map { $0.y }
+      let c = CGPoint(x: (xs.min()! + xs.max()!) / 2, y: (ys.min()! + ys.max()!) / 2)
+      let a = h.aspect
+      let r = h.pts.values.map { hypot(($0.x - c.x) * a, $0.y - c.y) }.max() ?? 0
+      intent.palmPic = c
+      intent.palmAt = world(c, tipDepth)
+      intent.palmEdgeAt = world(CGPoint(x: c.x + r / max(a, 0.01), y: c.y), tipDepth)
     }
     return intent
   }

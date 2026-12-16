@@ -375,19 +375,42 @@ final class Game {
     }
   }
 
-  /// where the shield sits, in the head's own space (it moves with the hand while the hand is seen)
-  private var shieldLocal = simd_float3(0.12, -0.12, -0.5)
+  /// where the shield sits, as seen from the head: a direction in the head's own space and how wide it looks
+  /// (half its width, as an angle). It follows the open hand while the hand is seen.
+  /// The camera picture behind everything is the same in both eyes, so the hand in it looks far away; the shield
+  /// is drawn far away too (`shieldFar`), at the size that covers the hand, so in the glasses it sits on the hand
+  /// in both eyes instead of floating at arm's length with each eye seeing it somewhere else.
+  private var shieldDir = simd_normalize(simd_float3(0, -0.15, -1))
+  private var shieldHalf: Float = 0.2
+  static let shieldFar: Float = 6, shieldRing: Float = 0.11
 
-  /// the open hand moved: the shield follows it (at most 0.6 m out, kept off the middle of the view's top)
-  private func moveShield(to world: simd_float3?) {
-    guard let w = world else { return }
-    var p = rig.simdConvertPosition(w, from: nil)
-    if p.z > -0.3 { p.z = -0.3 }
-    if simd_length(p) > 0.6 { p = simd_normalize(p) * 0.6 }
-    shieldLocal = p
+  /// the open hand moved: the shield goes over it, centred on it and as wide as the hand
+  private func moveShield(center: simd_float3?, edge: simd_float3?) {
+    guard let c = center else { return }
+    let d = simd_normalize(rig.simdConvertPosition(c, from: nil))
+    if d.z > -0.2 { return } // not in front of the head
+    shieldDir = d
+    if let e = edge {
+      let de = simd_normalize(rig.simdConvertPosition(e, from: nil))
+      let half = acos(max(-1, min(1, simd_dot(d, de)))) * 1.05
+      shieldHalf = min(0.38, max(0.09, half))
+    }
   }
 
-  private func raiseShield(at hand: simd_float3? = nil, ms: Double? = nil) {
+  /// the shield's place in the head's space and its scale, from `shieldDir` and `shieldHalf`
+  private func shieldPose() -> (at: simd_float3, scale: Float) {
+    (shieldDir * Game.shieldFar, Game.shieldFar * tan(shieldHalf) / Game.shieldRing)
+  }
+
+  /// for the Mac test: the shield's middle and edge in the world, while it is up
+  var shieldWorld: (center: simd_float3, edge: simd_float3)? {
+    guard Game.now() < shieldUntil, let n = shieldNode else { return nil }
+    let right = simd_normalize(simd_cross(shieldDir, simd_float3(0, 1, 0)))
+    return (n.simdWorldPosition, rig.simdConvertPosition(n.simdPosition + right * Game.shieldRing * n.simdScale.x, to: nil))
+  }
+  private weak var shieldNode: SCNNode?
+
+  private func raiseShield(center: simd_float3? = nil, edge: simd_float3? = nil, ms: Double? = nil) {
     let t = Game.now()
     if t < shieldUntil || t < shieldCoolUntil { return }
     if mp < Game.shieldCost { say("魔力不夠（護盾要 \(Int(Game.shieldCost))）"); return }
@@ -396,30 +419,45 @@ final class Game {
     shieldCoolUntil = t + Game.shieldCooldown
     count("shield", ms: ms)
     let blue = UIColor(red: 0.44, green: 0.66, blue: 1, alpha: 1)
-    // a small round shield at the open hand (it used to ring the whole view and hid the room); thin rims only
-    moveShield(to: hand)
+    // a round shield over the open hand, thin rims only so the room still shows through
+    moveShield(center: center, edge: edge)
     let shield = SCNNode()
+    let spin = SCNNode()
+    shield.addChildNode(spin)
     for (r, pipe, op) in [(0.11, 0.003, 0.9), (0.085, 0.002, 0.45)] as [(CGFloat, CGFloat, CGFloat)] {
       let ring = SCNNode(geometry: SCNTorus(ringRadius: r, pipeRadius: pipe))
       ring.geometry?.materials = [Game.additive(UIColor(red: 0.8, green: 0.89, blue: 1, alpha: 1), opacity: op)]
       ring.eulerAngles.x = .pi / 2
-      shield.addChildNode(ring)
+      spin.addChildNode(ring)
     }
     for i in 0..<4 {
       let spark = Game.glow(blue, size: 0.025)
       let a = Float(i) / 4 * 2 * .pi
       spark.simdPosition = simd_float3(cos(a) * 0.11, sin(a) * 0.11, 0)
-      shield.addChildNode(spark)
+      spin.addChildNode(spark)
     }
-    shield.simdPosition = shieldLocal
+    // drawn last and over everything: it is far away only so both eyes agree, it is still in front of the target
+    shield.enumerateHierarchy { n, _ in
+      n.renderingOrder = 60
+      n.geometry?.materials.forEach { $0.readsFromDepthBuffer = false; $0.writesToDepthBuffer = false }
+    }
+    let place = { [weak self] in
+      guard let self = self else { return }
+      let pose = self.shieldPose()
+      shield.simdPosition = pose.at
+      shield.simdScale = simd_float3(repeating: pose.scale)
+      shield.simdOrientation = simd_quatf(from: simd_float3(0, 0, 1), to: -self.shieldDir)
+    }
+    place()
+    shieldNode = shield
     hud.shout("護盾", color: blue, secs: 0.6)
     haptic.impactOccurred()
     addEffect(shield, parent: rig) { [weak self] _ in
       guard let self = self else { return false }
       let left = self.shieldUntil - Game.now()
       shield.isHidden = left < 0.5 && sin(Game.now() * 30) < 0 // blinks before it ends
-      shield.simdPosition = simd_mix(shield.simdPosition, self.shieldLocal, simd_float3(repeating: 0.4))
-      shield.eulerAngles.z += 0.02
+      place()
+      spin.eulerAngles.z += 0.02
       return left > 0
     }
   }
@@ -636,12 +674,12 @@ final class Game {
       showCharge("fist", at: fistSeenPos ?? h.handAt, votes: 3)
       return
     }
-    if h.palm && t < shieldUntil { moveShield(to: h.handAt) }
+    if h.palm && t < shieldUntil { moveShield(center: h.palmAt, edge: h.palmEdgeAt) }
     if h.palm {
       if votes >= Game.quickNeed && !palmUsed && t >= shieldUntil && t >= shieldCoolUntil {
         let ms = castMs("palm")
         hideCharge()
-        raiseShield(at: h.handAt, ms: ms)
+        raiseShield(center: h.palmAt, edge: h.palmEdgeAt, ms: ms)
       } else if t < shieldUntil || t < shieldCoolUntil || palmUsed {
         hideCharge()
       } else {

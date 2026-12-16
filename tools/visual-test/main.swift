@@ -164,6 +164,23 @@ for file in files.filter({ ["jpg", "jpeg", "png"].contains($0.pathExtension.lowe
       renderer.pointOfView = rightEye
       right = renderer.snapshot(atTime: 0, with: CGSize(width: vw, height: vh), antialiasingMode: .none)
       rightEye.removeFromParentNode()
+      // the shield sits on the open hand: centred on it in both eyes, and as wide as the hand
+      if let sw = game.shieldWorld {
+        if let pp = intent.palmPic {
+          let c = project(sw.center), e = project(sw.edge)
+          let off = hypot((c.x - pp.x) * CGFloat(aspect), c.y - pp.y)
+          let rad = hypot((e.x - c.x) * CGFloat(aspect), e.y - c.y)
+          let rv = simd_make_float3(rightEye.simdTransform.inverse * simd_float4(sw.center, 1))
+          let tY = tan(fovY * .pi / 360)
+          let rc = CGPoint(x: CGFloat((rv.x / -rv.z / (tY * aspect) + 1) / 2), y: CGFloat((1 - rv.y / -rv.z / tY) / 2))
+          let roff = hypot((rc.x - pp.x) * CGFloat(aspect), rc.y - pp.y)
+          print(name, String(format: "shield: %.3f off the hand's middle (right eye %.3f), radius %.3f picture heights", off, roff, rad))
+          if off > 0.02 || roff > 0.03 { aimProblems.append(String(format: "\(name): shield %.3f / %.3f off the hand", off, roff)) }
+          if rad < 0.05 { aimProblems.append(String(format: "\(name): shield radius only %.3f", rad)) }
+        } else {
+          aimProblems.append("\(name): shield up but no open hand found")
+        }
+      }
     }
   }
 
