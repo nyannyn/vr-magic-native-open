@@ -49,9 +49,8 @@ struct Hand {
 
   var isOpenPalm: Bool {
     guard straight(.indexTip, .indexPIP), straight(.middleTip, .middlePIP) else { return false }
-    let straightFour = Hand.four.filter { straight($0.0, $0.1) }.count
-    let foldedFour = Hand.four.filter { folded($0.0, $0.1) }.count
-    return straightFour >= 3 && foldedFour == 0
+    // 3 of 4 straight is enough: the 4th is often misread in a moving, turned hand (the shield kept dropping)
+    return Hand.four.filter { straight($0.0, $0.1) }.count >= 3
   }
 }
 

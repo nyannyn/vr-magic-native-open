@@ -12,8 +12,9 @@ final class Game {
   var statsText = ""
 
   // ---------- numbers to tune ----------
-  static let maxHp: Float = 100, maxMp: Float = 100, mpPerSec: Float = 10
-  static let laserStartCost: Float = 4, laserMpPerSec: Float = 18, laserDps: Float = 22
+  /// practice mana: more than a fight would give, so she can try spells without waiting (asked 12-16)
+  static let maxHp: Float = 100, maxMp: Float = 200, mpPerSec: Float = 25
+  static let laserStartCost: Float = 4, laserMpPerSec: Float = 12, laserDps: Float = 22
   static let laserGrace: Double = 0.2, laserCooldown: Double = 0.5
   static let fireCost: Float = 10, fireDamage: Float = 15, fireSpeed: Float = 7, fireCooldown: Double = 0.4
   /// fireball: a fist that opens within this long after it was last seen, or a throw
@@ -21,7 +22,7 @@ final class Game {
   /// a throw: the hand moves at least this far (meters, sideways at arm's length) at this speed (m/s)
   /// within `throwWindow` seconds; a hand that was not a fist just before has to move twice as fast
   static let throwDistance: Float = 0.10, throwSpeed: Float = 0.9, throwWindow: Double = 0.18
-  static let shieldCost: Float = 25, shieldSecs: Double = 3, shieldCooldown: Double = 4
+  static let shieldCost: Float = 15, shieldSecs: Double = 3, shieldCooldown: Double = 4
   static let targetShot: Float = 8, minTargetDistance: Float = 1.0
 
   private(set) var hp: Float = Game.maxHp
@@ -374,7 +375,19 @@ final class Game {
     }
   }
 
-  private func raiseShield(ms: Double? = nil) {
+  /// where the shield sits, in the head's own space (it moves with the hand while the hand is seen)
+  private var shieldLocal = simd_float3(0.12, -0.12, -0.5)
+
+  /// the open hand moved: the shield follows it (at most 0.6 m out, kept off the middle of the view's top)
+  private func moveShield(to world: simd_float3?) {
+    guard let w = world else { return }
+    var p = rig.simdConvertPosition(w, from: nil)
+    if p.z > -0.3 { p.z = -0.3 }
+    if simd_length(p) > 0.6 { p = simd_normalize(p) * 0.6 }
+    shieldLocal = p
+  }
+
+  private func raiseShield(at hand: simd_float3? = nil, ms: Double? = nil) {
     let t = Game.now()
     if t < shieldUntil || t < shieldCoolUntil { return }
     if mp < Game.shieldCost { say("魔力不夠（護盾要 \(Int(Game.shieldCost))）"); return }
@@ -383,27 +396,29 @@ final class Game {
     shieldCoolUntil = t + Game.shieldCooldown
     count("shield", ms: ms)
     let blue = UIColor(red: 0.44, green: 0.66, blue: 1, alpha: 1)
-    // only thin rims around the edge of the view, so the room stays visible through it
+    // a small round shield at the open hand (it used to ring the whole view and hid the room); thin rims only
+    moveShield(to: hand)
     let shield = SCNNode()
-    for (r, pipe, op) in [(0.34, 0.004, 0.9), (0.30, 0.0025, 0.45)] as [(CGFloat, CGFloat, CGFloat)] {
+    for (r, pipe, op) in [(0.11, 0.003, 0.9), (0.085, 0.002, 0.45)] as [(CGFloat, CGFloat, CGFloat)] {
       let ring = SCNNode(geometry: SCNTorus(ringRadius: r, pipeRadius: pipe))
       ring.geometry?.materials = [Game.additive(UIColor(red: 0.8, green: 0.89, blue: 1, alpha: 1), opacity: op)]
       ring.eulerAngles.x = .pi / 2
       shield.addChildNode(ring)
     }
-    for i in 0..<6 {
-      let spark = Game.glow(blue, size: 0.05)
-      let a = Float(i) / 6 * 2 * .pi
-      spark.simdPosition = simd_float3(cos(a) * 0.34, sin(a) * 0.34, 0)
+    for i in 0..<4 {
+      let spark = Game.glow(blue, size: 0.025)
+      let a = Float(i) / 4 * 2 * .pi
+      spark.simdPosition = simd_float3(cos(a) * 0.11, sin(a) * 0.11, 0)
       shield.addChildNode(spark)
     }
-    shield.position = SCNVector3(0, -0.03, -0.9)
+    shield.simdPosition = shieldLocal
     hud.shout("護盾", color: blue, secs: 0.6)
     haptic.impactOccurred()
     addEffect(shield, parent: rig) { [weak self] _ in
       guard let self = self else { return false }
       let left = self.shieldUntil - Game.now()
       shield.isHidden = left < 0.5 && sin(Game.now() * 30) < 0 // blinks before it ends
+      shield.simdPosition = simd_mix(shield.simdPosition, self.shieldLocal, simd_float3(repeating: 0.4))
       shield.eulerAngles.z += 0.02
       return left > 0
     }
@@ -494,6 +509,8 @@ final class Game {
   /// A gesture counts when it is in 3 of the last 4 detections, so one misread picture neither starts
   /// nor breaks it. At 60 detections a second that is about 50 ms, instead of holding it for a set time.
   static let voteOf = 4, voteNeed = 3
+  /// laser and shield start on 2 of the last 4: pointing and open hands flicker in play (her 0.1.0 (15) log)
+  static let quickNeed = 2
   private var recent: [String] = []
   /// when the gesture of the current run was first seen, for the cast latency in the log
   private var firstSeen: [String: Double] = [:]
@@ -575,7 +592,7 @@ final class Game {
         beamFrom = simd_mix(beamFrom, aim.from, simd_float3(repeating: 0.5))
         beamDir = simd_normalize(simd_mix(beamDir, aim.dir, simd_float3(repeating: 0.45)))
         hideCharge()
-      } else if agreed {
+      } else if votes >= Game.quickNeed {
         let ms = castMs("point")
         hideCharge()
         startBeam(from: aim.from, dir: aim.dir, ms: ms)
@@ -619,11 +636,12 @@ final class Game {
       showCharge("fist", at: fistSeenPos ?? h.handAt, votes: 3)
       return
     }
+    if h.palm && t < shieldUntil { moveShield(to: h.handAt) }
     if h.palm {
-      if agreed && !palmUsed && t >= shieldUntil && t >= shieldCoolUntil {
+      if votes >= Game.quickNeed && !palmUsed && t >= shieldUntil && t >= shieldCoolUntil {
         let ms = castMs("palm")
         hideCharge()
-        raiseShield(ms: ms)
+        raiseShield(at: h.handAt, ms: ms)
       } else if t < shieldUntil || t < shieldCoolUntil || palmUsed {
         hideCharge()
       } else {

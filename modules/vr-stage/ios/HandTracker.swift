@@ -66,7 +66,7 @@ final class HandTracker {
           aimTarget = (pic, tc, hypot((edge.x - pic.x) * aspect, edge.y - pic.y))
         }
       }
-      let intent = HandAim.intent(hands, forward: cam.forward, target: aimTarget) { p, depth in cam.world(p, depth: depth) }
+      let intent = HandAim.intent(hands, forward: cam.forward, eye: cam.position, target: aimTarget) { p, depth in cam.world(p, depth: depth) }
       let t1 = CACurrentMediaTime()
       let spent = (t1 - t0) * 1000
       self.lock.lock()

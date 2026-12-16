@@ -96,13 +96,13 @@ for file in files.filter({ ["jpg", "jpeg", "png"].contains($0.pathExtension.lowe
     return (p, w, hypot((e.x - p.x) * CGFloat(aspect), e.y - p.y))
   }
   let target = game.aimTarget.map(toTarget)
-  let intent = HandAim.intent(hands, forward: game.camForward, target: target, world: worldAt)
+  let intent = HandAim.intent(hands, forward: game.camForward, eye: game.camPos, target: target, world: worldAt)
   print(name, "target on screen", target.map { "\($0.pic)" } ?? "-", "locked on", intent.lockedOn)
   if target != nil, hands.contains(where: { $0.isPointing }), !intent.lockedOn {
     aimProblems.append("\(name): finger on the target but no lock")
   }
   // free aim: with no target, the beam must be seen along the finger, not bent toward the middle of the picture
-  let free = HandAim.intent(hands, forward: game.camForward, target: nil, world: worldAt)
+  let free = HandAim.intent(hands, forward: game.camForward, eye: game.camPos, target: nil, world: worldAt)
   if let a = free.aim, let fp = free.fingerPic {
     let end = project(a.from + a.dir * 3)
     let start = project(a.from)
@@ -116,7 +116,7 @@ for file in files.filter({ ["jpg", "jpeg", "png"].contains($0.pathExtension.lowe
     if let tc = game.aimTarget {
       let side = simd_normalize(simd_cross(a.dir, game.camForward + simd_float3(0, 0.001, 0)))
       let off = tc + side * 0.7
-      let o = HandAim.intent(hands, forward: game.camForward, target: toTarget(off), world: worldAt)
+      let o = HandAim.intent(hands, forward: game.camForward, eye: game.camPos, target: toTarget(off), world: worldAt)
       if o.lockedOn { aimProblems.append("\(name): locked onto a target 0.7 m off the finger's line") }
     }
   }
@@ -259,9 +259,10 @@ do {
 // fireball gestures, as hand detections 60 times a second: a fist that opens, a throw, and what must not cast
 do {
   struct Seq { let name: String; let steps: [HandIntent]; let want: [String: Int] }
-  func hand(_ x: Float, _ y: Float, fist: Bool = false, palm: Bool = false, size: CGFloat = 0.12, z: Float = -0.45) -> HandIntent {
+  func hand(_ x: Float, _ y: Float, fist: Bool = false, palm: Bool = false, point: Bool = false, size: CGFloat = 0.12, z: Float = -0.45) -> HandIntent {
     var h = HandIntent()
     h.fist = fist; h.palm = palm
+    if point { h.aim = (from: simd_float3(x, 1.5 + y, z), dir: simd_float3(0, 0, -1)) }
     h.handAt = simd_float3(x, 1.5 + y, z); h.handSize = size
     h.handPic = CGPoint(x: CGFloat(x), y: CGFloat(-y))
     if fist { h.fistAt = h.handAt }
@@ -290,6 +291,12 @@ do {
   seqs.append(Seq(name: "slow move", steps: run(60) { k in hand(0.05 + Float(k % 30) * 0.004, -0.1) }, want: ["fireball": 0, "shield": 0]))
   // the detection jumping between two hands 20 cm apart: not a throw
   seqs.append(Seq(name: "two hands jumping", steps: run(40) { k in hand(k % 2 == 0 ? -0.1 : 0.1, -0.1) }, want: ["fireball": 0]))
+  // pointing that flickers (2 of every 3 pictures, as in her log): the laser still starts at once
+  seqs.append(Seq(name: "flickering point", steps: run(30) { k in k % 3 == 1 ? still(0) : hand(0.05, -0.1, point: true) },
+                  want: ["laser": 1]))
+  // an open hand that flickers between open, unclear and gone: the shield still goes up, once
+  seqs.append(Seq(name: "flickering palm", steps: run(40) { k in k % 2 == 1 ? (k % 4 == 1 ? still(0) : HandIntent()) : hand(0.05, -0.1, palm: true) },
+                  want: ["shield": 1, "fireball": 0]))
   for sq in seqs {
     let game = Game()
     let cam = SCNNode(); cam.camera = SCNCamera(); cam.simdPosition = simd_float3(0, 1.5, 0)

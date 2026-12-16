@@ -29,11 +29,17 @@ enum HandAim {
   /// within `lockAngle`, or closer to the line than `lockSlack` times the target's size on screen.
   static let lockAngle: CGFloat = 8 * .pi / 180
   static let lockSlack: CGFloat = 1.4
+  /// also locked when the target is seen right behind the fingertip (within this many target radii)
+  static let tipSlack: CGFloat = 2.5
   /// the beam starts at the fingertip, this far from the camera (an arm's length in a headset)
   static let tipDepth: Float = 0.45
 
   /// `target`: the target's centre in picture points and in the world, and its radius in picture height units.
-  static func intent(_ found: [Hand], forward f: simd_float3,
+  /// `eye`: the camera position. A finger pointing at something ahead is seen end on and looks as if it points
+  /// up, so its picture line alone sent the beam up and to the side (0.1.0 (15)). The beam now goes the way
+  /// you aim over your finger, from the eye through the fingertip, turned toward the finger's line only as
+  /// much as the finger is seen side on (a finger pointing sideways shows its full length).
+  static func intent(_ found: [Hand], forward f: simd_float3, eye: simd_float3? = nil,
                      target: (pic: CGPoint, world: simd_float3, picRadius: CGFloat)? = nil,
                      world: (CGPoint, Float) -> simd_float3) -> HandIntent {
     var intent = HandIntent()
@@ -64,13 +70,20 @@ enum HandAim {
         dir = simd_normalize(world(ext, depth) - from)
         tries += 1
       }
+      if let eye = eye {
+        // over the finger: straight away from the eye through the tip; side on: along the finger's line
+        let over = simd_normalize(from - eye)
+        let side = Float(max(0, (flat - 0.6) / 0.4))
+        let w = max(0.08, side * side)
+        dir = simd_normalize(over * (1 - w) + dir * w)
+      }
       if let tg = target {
         let wx = (tg.pic.x - tip.x) * a, wy = tg.pic.y - tip.y
         let along = wx * ux + wy * uy
         let side = abs(wx * uy - wy * ux)
         let wl = hypot(wx, wy)
         let angle = wl > 0 ? acos(max(-1, min(1, along / wl))) : 0
-        if along > 0 && (angle < lockAngle || side < tg.picRadius * lockSlack) {
+        if (along > 0 && (angle < lockAngle || side < tg.picRadius * lockSlack)) || (eye != nil && wl < tg.picRadius * tipSlack) {
           dir = simd_normalize(tg.world - from)
           intent.lockedOn = true
         }
