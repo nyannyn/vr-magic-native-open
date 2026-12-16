@@ -358,9 +358,11 @@ do {
   let box = SCNNode(geometry: SCNBox(width: 0.4, height: 0.4, length: 0.4, chamferRadius: 0))
   box.geometry?.firstMaterial?.lightingModel = .constant
   box.geometry?.firstMaterial?.diffuse.contents = UIColor.green
-  box.position = SCNVector3(0, 0, -1)
+  box.position = SCNVector3(0, 0, -1.5)
   scene.rootNode.addChildNode(box)
-  let cam = SCNNode(); cam.camera = SCNCamera(); scene.rootNode.addChildNode(cam)
+  // like ARKit's camera: things close by are drawn too
+  let cam = SCNNode(); cam.camera = SCNCamera(); cam.camera?.zNear = 0.01; cam.camera?.zFar = 100
+  scene.rootNode.addChildNode(cam)
   let size = CGSize(width: 220, height: 200)
   func greenShare(_ img: UIImage) -> Double {
     guard let cg = img.cgImage else { return -1 }
