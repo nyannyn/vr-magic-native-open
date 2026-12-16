@@ -12,6 +12,11 @@ struct HandIntent {
   var fist = false
   var fistAt: simd_float3?
   var palm = false
+  /// the main hand (not a pointing one): middle of the palm in the picture (picture heights across, 0...1 down),
+  /// its size (wrist to middle knuckle, picture heights) and where it is in the world at arm's length; for throws
+  var handPic: CGPoint?
+  var handSize: CGFloat = 0
+  var handAt: simd_float3?
 }
 
 /// Turns hands seen in the camera picture into what the game needs, in world positions.
@@ -77,6 +82,9 @@ enum HandAim {
     intent.fist = r.fist
     intent.fistAt = r.fistAt
     intent.palm = r.palm
+    intent.handPic = r.handPic
+    intent.handSize = r.handSize
+    intent.handAt = r.handAt
     return intent
   }
 
@@ -87,6 +95,14 @@ enum HandAim {
       if let w = h.p(.middleMCP) ?? h.p(.wrist) { intent.fistAt = world(w, tipDepth) }
     }
     intent.palm = found.contains(where: { $0.isOpenPalm })
+    if let h = found.first(where: { $0.isFist }) ?? found.first(where: { !$0.isPointing }),
+       let w = h.p(.wrist), let m = h.p(.middleMCP) {
+      let a = h.aspect
+      let mid = CGPoint(x: (w.x + m.x) / 2, y: (w.y + m.y) / 2)
+      intent.handPic = CGPoint(x: mid.x * a, y: mid.y)
+      intent.handSize = hypot((m.x - w.x) * a, m.y - w.y)
+      intent.handAt = world(mid, tipDepth)
+    }
     return intent
   }
 }

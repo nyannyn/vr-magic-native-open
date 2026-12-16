@@ -129,9 +129,13 @@ for file in files.filter({ ["jpg", "jpeg", "png"].contains($0.pathExtension.lowe
   var left: UIImage?, right: UIImage?
   var beamAtShot = false
   var firstCastStep: Int?
+  // a fist only gets the fireball ready; it goes when the hand opens: the fist photo opens after 6 detections
+  let opensAt = 6
+  var opened = intent
+  if intent.fist && intent.aim == nil { opened.fist = false; opened.palm = true }
   for step in 1...45 { // 1.5 s at 30 frames a second
     clockT += 1.0 / 30
-    game.hands(intent)
+    game.hands(step > opensAt ? opened : intent)
     game.update(dt: 1 / 30)
     if firstCastStep == nil, let c = game.debugState["counts"] as? [String: Int], c.values.contains(where: { $0 > 0 }) {
       firstCastStep = step
@@ -164,8 +168,9 @@ for file in files.filter({ ["jpg", "jpeg", "png"].contains($0.pathExtension.lowe
   }
 
   // a spell goes off on the 3rd matching detection, not after holding the hand still for a set time
-  if ["laser", "fireball", "shield"].contains(expect[name] ?? ""), let s = firstCastStep, s > Game.voteNeed {
-    aimProblems.append("\(name): spell went off on detection \(s), expected \(Game.voteNeed)")
+  let castBy = expect[name] == "fireball" ? opensAt + 2 : Game.voteNeed
+  if ["laser", "fireball", "shield"].contains(expect[name] ?? ""), let s = firstCastStep, s > castBy {
+    aimProblems.append("\(name): spell went off on detection \(s), expected \(castBy)")
   }
   if let s = firstCastStep { print(name, "first spell on detection", s) }
   let counts = (game.debugState["counts"] as? [String: Int]) ?? [:]
@@ -249,6 +254,61 @@ do {
   if worst > 0.001 { aimProblems.append("camera math round trip off by \(worst)") }
   if abs(mid.x - 955.0 / 1920) > 0.002 || abs(mid.y - 722.0 / 1440) > 0.002 { aimProblems.append("camera math: ahead is not the picture centre") }
   if up.y >= mid.y { aimProblems.append("camera math: a point above shows lower in the picture") }
+}
+
+// fireball gestures, as hand detections 60 times a second: a fist that opens, a throw, and what must not cast
+do {
+  struct Seq { let name: String; let steps: [HandIntent]; let want: [String: Int] }
+  func hand(_ x: Float, _ y: Float, fist: Bool = false, palm: Bool = false, size: CGFloat = 0.12, z: Float = -0.45) -> HandIntent {
+    var h = HandIntent()
+    h.fist = fist; h.palm = palm
+    h.handAt = simd_float3(x, 1.5 + y, z); h.handSize = size
+    h.handPic = CGPoint(x: CGFloat(x), y: CGFloat(-y))
+    if fist { h.fistAt = h.handAt }
+    return h
+  }
+  func run(_ n: Int, _ f: (Int) -> HandIntent) -> [HandIntent] { (0..<n).map(f) }
+  let still = { (k: Int) in hand(0.05, -0.1) }
+  var seqs: [Seq] = []
+  // fist held, then opened: one fireball, no shield while the hand stays open
+  seqs.append(Seq(name: "fist then open", steps: run(20) { _ in hand(0.05, -0.1, fist: true) } + run(60) { _ in hand(0.05, -0.1, palm: true) },
+                  want: ["fireball": 1, "shield": 0]))
+  // fist flickering with unclear pictures (as in her log), then opened
+  seqs.append(Seq(name: "flickering fist then open", steps: run(20) { k in hand(0.05, -0.1, fist: k % 3 != 1) } + run(4) { _ in still(0) } + run(10) { _ in hand(0.05, -0.1, palm: true) },
+                  want: ["fireball": 1, "shield": 0]))
+  // a fist held for 2 s: no fireball (it used to fire again every 0.9 s)
+  seqs.append(Seq(name: "fist held", steps: run(120) { _ in hand(0.05, -0.1, fist: true) }, want: ["fireball": 0]))
+  // open palm alone: shield, no fireball
+  seqs.append(Seq(name: "palm alone", steps: run(30) { _ in hand(0.05, -0.1, palm: true) }, want: ["shield": 1, "fireball": 0]))
+  // a throw: fist, then the hand moves 25 cm in 0.15 s (1.7 m/s) and opens
+  seqs.append(Seq(name: "throw from fist", steps: run(15) { _ in hand(0.15, -0.15, fist: true) } + run(9) { k in hand(0.15 - Float(k) * 0.028, -0.15 + Float(k) * 0.01) },
+                  want: ["fireball": 1]))
+  // a fast throw with no fist before
+  seqs.append(Seq(name: "throw open hand", steps: run(5) { _ in still(0) } + run(9) { k in hand(0.2 - Float(k) * 0.045, -0.1) },
+                  want: ["fireball": 1]))
+  // slow hand moves (5 cm in 0.2 s) and an unclear hand that stays: nothing
+  seqs.append(Seq(name: "slow move", steps: run(60) { k in hand(0.05 + Float(k % 30) * 0.004, -0.1) }, want: ["fireball": 0, "shield": 0]))
+  // the detection jumping between two hands 20 cm apart: not a throw
+  seqs.append(Seq(name: "two hands jumping", steps: run(40) { k in hand(k % 2 == 0 ? -0.1 : 0.1, -0.1) }, want: ["fireball": 0]))
+  for sq in seqs {
+    let game = Game()
+    let cam = SCNNode(); cam.camera = SCNCamera(); cam.simdPosition = simd_float3(0, 1.5, 0)
+    game.scene.rootNode.addChildNode(cam)
+    game.camera = cam.simdWorldTransform
+    game.update(dt: 1 / 60)
+    var firstFire: Int?
+    for (i, h) in sq.steps.enumerated() {
+      clockT += 1.0 / 60
+      game.hands(h)
+      game.update(dt: 1 / 60)
+      if firstFire == nil, ((game.debugState["counts"] as? [String: Int])?["fireball"] ?? 0) > 0 { firstFire = i + 1 }
+    }
+    let counts = (game.debugState["counts"] as? [String: Int]) ?? [:]
+    var ok = true
+    for (k, n) in sq.want where (counts[k] ?? 0) != n { ok = false }
+    print("fireball gestures: \(sq.name): \(counts.filter { $0.value > 0 }) way \(game.lastFireWay) first on detection \(firstFire.map(String.init) ?? "-") \(ok ? "ok" : "WRONG")")
+    if !ok { aimProblems.append("fireball gestures: \(sq.name) gave \(counts), wanted \(sq.want)") }
+  }
 }
 
 // the lens pass: draw a smooth colour ramp as the camera picture, once plain and once through the lens pass,

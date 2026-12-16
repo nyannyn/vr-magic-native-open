@@ -12,10 +12,15 @@ final class Game {
   var statsText = ""
 
   // ---------- numbers to tune ----------
-  static let maxHp: Float = 100, maxMp: Float = 100, mpPerSec: Float = 8
+  static let maxHp: Float = 100, maxMp: Float = 100, mpPerSec: Float = 10
   static let laserStartCost: Float = 4, laserMpPerSec: Float = 18, laserDps: Float = 22
   static let laserGrace: Double = 0.2, laserCooldown: Double = 0.5
-  static let fireCost: Float = 15, fireDamage: Float = 15, fireSpeed: Float = 7, fireCooldown: Double = 0.9
+  static let fireCost: Float = 10, fireDamage: Float = 15, fireSpeed: Float = 7, fireCooldown: Double = 0.4
+  /// fireball: a fist that opens within this long after it was last seen, or a throw
+  static let fistOpenWithin: Double = 1.0
+  /// a throw: the hand moves at least this far (meters, sideways at arm's length) at this speed (m/s)
+  /// within `throwWindow` seconds; a hand that was not a fist just before has to move twice as fast
+  static let throwDistance: Float = 0.10, throwSpeed: Float = 0.9, throwWindow: Double = 0.18
   static let shieldCost: Float = 25, shieldSecs: Double = 3, shieldCooldown: Double = 4
   static let targetShot: Float = 8, minTargetDistance: Float = 1.0
 
@@ -495,6 +500,17 @@ final class Game {
   /// a small light where the spell is about to come from, shown from the first detection (costs nothing)
   private var chargeGlows: [String: SCNNode] = [:]
   private var chargeShown = ""
+  /// last time a fist counted (2 of the last 4 detections), and where
+  private var fistSeenAt: Double = -10
+  private var fistSeenPos: simd_float3?
+  /// open palm detections in a row
+  private var palmRun = 0
+  /// the palm that just threw a fireball raises no shield until the hand changes
+  private var palmUsed = false
+  /// where the main hand was over the last moments, for throws
+  private var trail: [(t: Double, at: simd_float3, size: CGFloat)] = []
+  /// how the last fireball was cast: "open" or "throw", for the log
+  private(set) var lastFireWay = ""
 
   private func buildCharge() {
     for (k, c) in [("point", UIColor(red: 1, green: 0.4, blue: 0.55, alpha: 1)),
@@ -543,6 +559,14 @@ final class Game {
     }
     let votes = recent.filter { $0 == kind }.count
     let agreed = votes >= Game.voteNeed
+    palmRun = h.palm && h.aim == nil ? palmRun + 1 : 0
+    if !recent.contains("palm") { palmUsed = false }
+    if h.aim != nil {
+      trail.removeAll() // a pointing hand aims the laser; its moves are not throws
+    } else if let at = h.handAt, h.handSize > 0 {
+      trail.append((t, at, h.handSize)) // a picture where the hand is lost (blur in a fast throw) just adds nothing
+    }
+    trail.removeAll { t - $0.t > Game.throwWindow }
 
     if let aim = h.aim {
       beamLastSeen = t
@@ -560,33 +584,83 @@ final class Game {
       }
       return
     }
+    // fireball, way 1: a throw (fast hand move; easier right after a fist)
+    if t >= fireCoolUntil, let thrown = throwMove(t) {
+      fireCoolUntil = t + Game.fireCooldown
+      fistSeenAt = -10
+      hideCharge()
+      lastFireWay = "throw"
+      castFireball(from: thrown.at, ms: (thrown.secs * 1000).rounded())
+      return
+    }
     if h.fist {
-      if agreed && t >= fireCoolUntil {
-        fireCoolUntil = t + Game.fireCooldown
-        let ms = castMs("fist")
-        hideCharge()
-        castFireball(from: h.fistAt, ms: ms)
-        firstSeen["fist"] = t // the next one, while still held, is timed from here
-      } else if t < fireCoolUntil {
-        hideCharge()
-      } else {
-        showCharge("fist", at: h.fistAt, votes: votes)
+      // a fist only gets ready: the fireball goes when the hand opens or throws
+      if recent.filter({ $0 == "fist" }).count >= 2 {
+        fistSeenAt = t
+        fistSeenPos = h.fistAt ?? h.handAt
       }
+      showCharge("fist", at: h.fistAt, votes: votes)
+      return
+    }
+    // fireball, way 2: the fist opens (2 open palm detections in a row, within a second of the fist)
+    if h.palm && palmRun >= 2 && t - fistSeenAt <= Game.fistOpenWithin && t >= fireCoolUntil {
+      fireCoolUntil = t + Game.fireCooldown
+      let ms = castMs("palm")
+      let from = fistSeenPos ?? h.handAt
+      fistSeenAt = -10
+      palmUsed = true
+      hideCharge()
+      lastFireWay = "open"
+      castFireball(from: from, ms: ms)
+      return
+    }
+    if h.palm && t - fistSeenAt <= Game.fistOpenWithin {
+      // opening: one more detection decides it is a fireball, not a shield
+      showCharge("fist", at: fistSeenPos ?? h.handAt, votes: 3)
       return
     }
     if h.palm {
-      if agreed && t >= shieldUntil && t >= shieldCoolUntil {
+      if agreed && !palmUsed && t >= shieldUntil && t >= shieldCoolUntil {
         let ms = castMs("palm")
         hideCharge()
         raiseShield(ms: ms)
-      } else if t < shieldUntil || t < shieldCoolUntil {
+      } else if t < shieldUntil || t < shieldCoolUntil || palmUsed {
         hideCharge()
       } else {
         showCharge("palm", at: nil, votes: votes)
       }
       return
     }
+    if t - fistSeenAt <= Game.fistOpenWithin {
+      // between fist and open hand the picture is often unclear: keep the fireball ready
+      showCharge("fist", at: fistSeenPos, votes: 2)
+      return
+    }
     hideCharge()
+  }
+
+  /// A throw in the hand's recent path: from some earlier point to now it moved at least `throwDistance`
+  /// at `throwSpeed` or more (twice that if no fist was seen in the last second), and the hand kept
+  /// about its size all along (so it is the same hand, not a jump to another one).
+  private func throwMove(_ t: Double) -> (at: simd_float3, secs: Double)? {
+    guard let last = trail.last, trail.count >= 3 else { return nil }
+    let sizes = trail.map { $0.size }
+    guard let lo = sizes.min(), let hi = sizes.max(), lo > 0, hi / lo < 1.6 else { return nil }
+    let need = t - fistSeenAt <= Game.fistOpenWithin ? Game.throwSpeed : Game.throwSpeed * 2
+    for (i, p) in trail.dropLast().enumerated() {
+      let secs = last.t - p.t
+      guard secs >= 0.05, i + 2 <= trail.count - 1 else { continue }
+      let d = simd_distance(last.at, p.at)
+      guard d >= Game.throwDistance && d / Float(secs) >= need else { continue }
+      // a real move is spread over the pictures: no single step is most of it (a jump to the other hand is)
+      let path = Array(trail[i...])
+      let steps = zip(path, path.dropFirst()).map { simd_distance($0.at, $1.at) }
+      if let big = steps.max(), big < 0.7 * d, steps.reduce(0, +) < 1.4 * d {
+        trail.removeAll()
+        return (last.at, secs)
+      }
+    }
+    return nil
   }
 
   // ---------- every frame ----------
@@ -614,7 +688,7 @@ final class Game {
     if t < msgUntil { line = msg; color = UIColor(red: 1, green: 0.83, blue: 0.42, alpha: 1) }
     else if beamOn { line = "雷射中　手放下就停（每秒 −\(Int(Game.laserMpPerSec)) 魔力）"; color = UIColor(red: 1, green: 0.56, blue: 0.64, alpha: 1) }
     else if !targetPlaced { line = "看著桌面或地板，點一下螢幕放練習靶"; color = UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1) }
-    else { line = "食指指著＝雷射　握拳＝火球　張開手掌＝護盾"; color = UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1) }
+    else { line = "食指指著＝雷射　握拳再張開或丟出去＝火球　張開手掌＝護盾"; color = UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1) }
     hud.set(bars: bars, line: line, lineColor: color, stats: statsText)
   }
 }

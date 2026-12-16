@@ -125,8 +125,9 @@ final class Recorder {
   }
 
   /// a spell went off or the target was hit
-  func cast(_ what: String, ms: Double? = nil) {
+  func cast(_ what: String, ms: Double? = nil, way: String? = nil) {
     var o: [String: Any] = ["type": "cast", "spell": what]
+    if let way = way, !way.isEmpty { o["way"] = way } // fireball: "open" (fist opened) or "throw"
     if let ms = ms { o["castMs"] = ms } // camera saw the gesture first -> spell decided
     write(o)
     markKey(what == "hit" ? "命中" : "施放 \(what)")

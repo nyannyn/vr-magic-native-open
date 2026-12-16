@@ -160,7 +160,9 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
 
     // camera pictures arrive on ARKit's own queue so the hands never wait for the main thread
     left.session.delegateQueue = arQueue
-    game.onCount = { [weak self] what, ms in self?.recorder?.cast(what, ms: ms) }
+    game.onCount = { [weak self] what, ms in
+      self?.recorder?.cast(what, ms: ms, way: what == "fireball" ? self?.game.lastFireWay : nil)
+    }
     game.onCharge = { [weak self] what, ms in self?.recorder?.event("charge", ["gesture": what, "ms": ms]) }
 
     // leaving the app ends the play, so its video is closed and saved; coming back starts a new one
