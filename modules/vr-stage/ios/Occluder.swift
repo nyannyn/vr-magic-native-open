@@ -25,6 +25,8 @@ final class HandOccluder {
     material.lightingModel = .constant
     material.isDoubleSided = true
     material.blendMode = .alpha
+    // a little short of fully opaque, or SceneKit draws it without blending and the parts outside her hand go black
+    material.transparency = 0.999
     material.readsFromDepthBuffer = false
     material.writesToDepthBuffer = false
     // a 1x1 picture makes SceneKit hand the sheet's picture coordinates to the shader

@@ -685,6 +685,8 @@ func occluderTest() {
     m += 1
   }
   let mean = diff / max(1, n), share = redShare / max(1, m)
+  let c = ((Int(0.6 * Double(H)) * W) + Int(0.6 * Double(W))) * 4
+  print("occluder: open part pixel", hidden[c], hidden[c + 1], hidden[c + 2], "plain", plain[c], plain[c + 1], plain[c + 2])
   print(String(format: "occluder: masked part differs from the plain picture by %.1f levels; box shows on %.0f%% of the open part", mean, share * 100))
   if mean > 14 { aimProblems.append(String(format: "occluder: her hand is drawn %.1f levels off the camera picture", mean)) }
   if share < 0.9 { aimProblems.append(String(format: "occluder: the target is hidden outside her hand (%.0f%% shows)", share * 100)) }
