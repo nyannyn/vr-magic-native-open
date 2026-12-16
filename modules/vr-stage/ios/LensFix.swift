@@ -198,7 +198,9 @@ enum LensFix {
       "passes": [
         "scene": [
           "draw": "DRAW_SCENE",
-          "outputs": ["color": "lensScene", "depth": "lensDepth"],
+          // no depth target of our own: with one, SceneKit drew the camera picture but none of the 3D things
+          // (0.1.0 (13): no target or spells in the eyes; the visual test shows the same on a Mac)
+          "outputs": ["color": "lensScene"],
           "colorStates": ["clear": true, "clearColor": "sceneBackground"],
           "depthStates": ["clear": true],
         ],
@@ -211,7 +213,7 @@ enum LensFix {
         ],
       ],
       "sequence": ["scene", "lens"],
-      "targets": ["lensScene": ["type": "color"], "lensDepth": ["type": "depth"]],
+      "targets": ["lensScene": ["type": "color"]],
       "symbols": syms,
     ]
     guard let t = SCNTechnique(dictionary: def) else { return (nil, "technique definition refused") }

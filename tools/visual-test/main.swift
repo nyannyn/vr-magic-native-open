@@ -351,7 +351,6 @@ do {
 }
 
 // 3D things through the lens pass: a green box 1 m ahead must show in the bent picture too.
-// Several ways of setting up the scene pass are tried and printed, to see which draws the box.
 do {
   let scene = SCNScene()
   scene.background.contents = UIColor(white: 0.3, alpha: 1)
@@ -360,6 +359,13 @@ do {
   box.geometry?.firstMaterial?.diffuse.contents = UIColor.green
   box.position = SCNVector3(0, 0, -1.5)
   scene.rootNode.addChildNode(box)
+  // a bigger red box behind the green one: the green one must stay in front (things hide what is behind them)
+  let back = SCNNode(geometry: SCNBox(width: 1.2, height: 1.2, length: 0.2, chamferRadius: 0))
+  back.geometry?.firstMaterial?.lightingModel = .constant
+  back.geometry?.firstMaterial?.diffuse.contents = UIColor.red
+  back.position = SCNVector3(0, 0, -2.5)
+  back.renderingOrder = 5
+  scene.rootNode.addChildNode(back)
   // like ARKit's camera: things close by are drawn too
   let cam = SCNNode(); cam.camera = SCNCamera(); cam.camera?.zNear = 0.01; cam.camera?.zFar = 100
   scene.rootNode.addChildNode(cam)
@@ -377,54 +383,12 @@ do {
     for i in stride(from: 0, to: p.count, by: 4) where p[i + 1] > 150 && p[i] < 100 && p[i + 2] < 100 { n += 1 }
     return Double(n) / Double(w * h)
   }
-  func tech(depthOut: Bool, depthStates: [String: Any]) -> SCNTechnique? {
-    guard let lib = try? device?.makeLibrary(source: LensFix.source, options: nil) else { return nil }
-    var inputs: [String: Any] = ["colorSampler": "lensScene"]
-    var syms: [String: Any] = [:]
-    for s in LensFix.symbols { inputs[s] = s; syms[s] = ["type": "vec4"] }
-    var scenePass: [String: Any] = ["draw": "DRAW_SCENE", "outputs": ["color": "lensScene"],
-                                    "colorStates": ["clear": true, "clearColor": "sceneBackground"]]
-    var targets: [String: Any] = ["lensScene": ["type": "color"]]
-    if depthOut { scenePass["outputs"] = ["color": "lensScene", "depth": "lensDepth"]; targets["lensDepth"] = ["type": "depth"] }
-    if !depthStates.isEmpty { scenePass["depthStates"] = depthStates }
-    let def: [String: Any] = [
-      "passes": ["scene": scenePass,
-                 "lens": ["draw": "DRAW_QUAD", "metalVertexShader": "lens_vertex", "metalFragmentShader": "lens_fragment",
-                          "inputs": inputs, "outputs": ["color": "COLOR"]]],
-      "sequence": ["scene", "lens"], "targets": targets, "symbols": syms]
-    guard let t = SCNTechnique(dictionary: def) else { return nil }
-    t.library = lib
-    return t
-  }
   let u = LensUniforms(a: simd_float4(0.5, 0.5, 0, 0), b: simd_float4(Float(0.5 * size.height / size.width), 0.5, 0, 1))
   let plain = SCNRenderer(device: device, options: nil)
   plain.scene = scene; plain.pointOfView = cam
   let plainShare = greenShare(plain.snapshot(atTime: 0, with: size, antialiasingMode: .none))
   print(String(format: "lens 3D: plain picture green share %.3f, reverse Z %@", plainShare, plain.usesReverseZ ? "on" : "off"))
   if plainShare < 0.05 { aimProblems.append("lens 3D test: the box does not show even without the lens pass") }
-  var results: [String: Double] = [:]
-  let variants: [(String, Bool, [String: Any])] = [
-    ("depth target, clear", true, ["clear": true]),
-    ("depth target, clearDepth 0", true, ["clear": true, "clearDepth": 0.0]),
-    ("depth target, no states", true, [:]),
-    ("no depth target", false, [:]),
-    ("no depth target, clear", false, ["clear": true]),
-  ]
-  for (name, depthOut, states) in variants {
-    for reverse in [true, false] {
-      let r = SCNRenderer(device: device, options: nil)
-      r.scene = scene; r.pointOfView = cam; r.usesReverseZ = reverse
-      guard let t0 = tech(depthOut: depthOut, depthStates: states) else { print("lens 3D: \(name): no technique"); continue }
-      r.technique = t0
-      let t = r.technique ?? t0
-      LensFix.set(t, u); LensFix.turn(t, nil, tan: SIMD2<Float>(1, 1), grid: false)
-      let img = r.snapshot(atTime: 0, with: size, antialiasingMode: .none)
-      let share = greenShare(img)
-      results["\(name), reverseZ \(reverse)"] = share
-      print(String(format: "lens 3D: %@, reverse Z %@: green share %.3f", name, reverse ? "on" : "off", share))
-      try? img.pngData()?.write(to: outDir.appendingPathComponent("lens3d-\(name.replacingOccurrences(of: " ", with: "_").replacingOccurrences(of: ",", with: ""))-\(reverse ? "rz" : "z").png"))
-    }
-  }
   // the app's own technique, with the eye views' settings
   if let t0 = LensFix.makeTechnique(device: device).0 {
     let r = SCNRenderer(device: device, options: nil)
@@ -434,7 +398,7 @@ do {
     LensFix.set(t, u); LensFix.turn(t, nil, tan: SIMD2<Float>(1, 1), grid: false)
     let share = greenShare(r.snapshot(atTime: 0, with: size, antialiasingMode: .none))
     print(String(format: "lens 3D: the app's lens pass: green share %.3f (plain %.3f)", share, plainShare))
-    if share < plainShare * 0.5 { aimProblems.append(String(format: "lens pass hides 3D things: box covers %.3f plain, %.3f bent", plainShare, share)) }
+    if share < plainShare * 0.8 || share > plainShare * 1.25 { aimProblems.append(String(format: "lens pass hides 3D things: box covers %.3f plain, %.3f bent", plainShare, share)) }
   }
 }
 

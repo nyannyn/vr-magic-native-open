@@ -31,6 +31,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   private let leftEyeNode = SCNNode()
   private var arShowsLeft = false
   private var eyeChecked = false
+  private var targetChecked = false
   private let right = SCNView(frame: .zero, options: nil)
   private let rightBackground = UIImageView()
   private let rightEye = SCNNode()
@@ -301,6 +302,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     link = l
     startT = CACurrentMediaTime()
     eyeChecked = false
+    targetChecked = false
     if techError?.hasPrefix("eyes not mirrored") == true { techError = nil }
     if calibrate {
       game.say("放進眼鏡看：兩個紅十字要合成一個，格線要直", secs: 30)
@@ -361,6 +363,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
       recorder?.event("lens", lensLog)
     }
     if running, !eyeChecked, t - startT > 3 { checkEyes() }
+    if running, eyeChecked, !targetChecked, game.targetPlaced, t - startT > 4 { checkTargetShows(t) }
     let want = stereo && game.scene.background.contents == nil
     if rightBackground.isHidden == want { rightBackground.isHidden = !want }
     bgLock.lock(); wantRightBg = want; flipRightBg = orientation == .landscapeLeft; bgLock.unlock()
@@ -515,6 +518,48 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
       }
     }
     recorder?.event("eyeCheck", o)
+  }
+
+  /// Once a play, when the target is in view: does the left eye as drawn on the screen show the target?
+  /// The target's red rings are counted in the eye's own picture and in a plain drawing of the same view.
+  /// 0.1.0 (13) drew the camera picture and the text but no 3D things in the eyes; if that happens again the
+  /// lens pass is turned off for this play and a targetCheck event says so.
+  private func checkTargetShows(_ t: CFTimeInterval) {
+    guard stereo, !arShowsLeft, leftEye.bounds.width > 0 else { targetChecked = true; return }
+    let p = leftEye.projectPoint(SCNVector3(game.targetCenter))
+    let b = leftEye.bounds
+    // wait until the target is well inside the picture and in front
+    guard p.z > 0, p.z < 1, CGFloat(p.x) > b.width * 0.2, CGFloat(p.x) < b.width * 0.8,
+          CGFloat(p.y) > b.height * 0.2, CGFloat(p.y) < b.height * 0.8 else { return }
+    targetChecked = true
+    let s0 = CACurrentMediaTime()
+    let eye = VrStageView.targetRed(leftEye.snapshot())
+    let plain = VrStageView.targetRed(shotPicture(t))
+    lensLock.lock(); let on = lensOn; lensLock.unlock()
+    var o: [String: Any] = ["eyeRed": Recorder.r2(Float(eye * 100)), "plainRed": Recorder.r2(Float(plain * 100)),
+                            "lensOn": on, "way": shotWay, "ms": ((CACurrentMediaTime() - s0) * 1000).rounded()]
+    if on && plain > 0.002 && eye < plain * 0.15 {
+      techError = "eyes show no 3D things"
+      o["turnedOff"] = true
+      applyLens()
+      game.say("眼鏡畫面看不到靶，這局先關掉鏡片修正", secs: 4)
+    }
+    recorder?.event("targetCheck", o)
+  }
+
+  /// share of a 64 x 32 copy of the picture that has the target rings' red
+  static func targetRed(_ img: UIImage) -> Double {
+    guard let cg = img.cgImage else { return 0 }
+    let w = 64, h = 32
+    var px = [UInt8](repeating: 0, count: w * h * 4)
+    px.withUnsafeMutableBytes { buf in
+      CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?
+        .draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+    }
+    var n = 0
+    for i in stride(from: 0, to: px.count, by: 4) where px[i] > 150 && px[i + 1] < 120 && px[i + 2] < 100 { n += 1 }
+    return Double(n) / Double(w * h)
   }
 
   /// middle (0...1 across) of the parts of a picture that are not black, from a 64 x 32 copy
