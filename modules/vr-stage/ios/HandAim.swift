@@ -103,6 +103,9 @@ enum HandAim {
     intent.handPic = r.handPic
     intent.handSize = r.handSize
     intent.handAt = r.handAt
+    intent.palmPic = r.palmPic
+    intent.palmAt = r.palmAt
+    intent.palmEdgeAt = r.palmEdgeAt
     return intent
   }
 
