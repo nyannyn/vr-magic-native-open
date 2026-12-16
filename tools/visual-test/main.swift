@@ -6,6 +6,7 @@ import UIKit
 import SceneKit
 import Vision
 import simd
+import CoreVideo
 
 let args = CommandLine.arguments
 let inDir = URL(fileURLWithPath: args.count > 1 ? args[1] : "fixtures")
@@ -580,6 +581,116 @@ do {
     if errs.count < 100 || meanErr > meanTurn * 0.15 { aimProblems.append("head turn (\(name)): warp off by \(meanErr)° of \(meanTurn)°") }
   }
 }
+// her hand hides the target: the occluder sheet draws the camera picture again where the person mask is set
+// (left half here, 0.5 m away), over a red box 2 m out; there the picture must look like the plain background,
+// and where the mask is not set the box must still show
+func occluderTest() {
+  guard let device = device else { aimProblems.append("occluder: no Metal"); return }
+  guard let url = files.first(where: { ["jpg", "jpeg", "png"].contains($0.pathExtension.lowercased()) }),
+        let src = UIImage(contentsOfFile: url.path)?.cgImage else { aimProblems.append("occluder: no photo"); return }
+  let W = 640, H = 480
+  let cs = CGColorSpaceCreateDeviceRGB()
+  guard let ctx = CGContext(data: nil, width: W, height: H, bitsPerComponent: 8, bytesPerRow: W * 4, space: cs,
+                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return }
+  ctx.draw(src, in: CGRect(x: 0, y: 0, width: W, height: H))
+  guard let small = ctx.makeImage(), let rgba = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return }
+  let attrs: [CFString: Any] = [kCVPixelBufferMetalCompatibilityKey: true, kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any]]
+  func buffer(_ w: Int, _ h: Int, _ f: OSType) -> CVPixelBuffer? {
+    var b: CVPixelBuffer?
+    CVPixelBufferCreate(nil, w, h, f, attrs as CFDictionary, &b)
+    return b
+  }
+  guard let pic = buffer(W, H, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
+        let mask = buffer(160, 120, kCVPixelFormatType_OneComponent8),
+        let depth = buffer(160, 120, kCVPixelFormatType_OneComponent32Float) else { aimProblems.append("occluder: no buffers"); return }
+  // the photo as ARKit gives pictures: full range YCbCr, colour at half size
+  CVPixelBufferLockBaseAddress(pic, [])
+  let yRow = CVPixelBufferGetBytesPerRowOfPlane(pic, 0), cRow = CVPixelBufferGetBytesPerRowOfPlane(pic, 1)
+  let yp = CVPixelBufferGetBaseAddressOfPlane(pic, 0)!.assumingMemoryBound(to: UInt8.self)
+  let cp = CVPixelBufferGetBaseAddressOfPlane(pic, 1)!.assumingMemoryBound(to: UInt8.self)
+  func px(_ x: Int, _ y: Int) -> (Double, Double, Double) {
+    let o = (y * W + x) * 4
+    return (Double(rgba[o]), Double(rgba[o + 1]), Double(rgba[o + 2]))
+  }
+  for y in 0..<H { for x in 0..<W {
+    let (r, g, b) = px(x, y)
+    yp[y * yRow + x] = UInt8(max(0, min(255, (0.299 * r + 0.587 * g + 0.114 * b).rounded())))
+  } }
+  for y in 0..<(H / 2) { for x in 0..<(W / 2) {
+    var r = 0.0, g = 0.0, b = 0.0
+    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] { let p = px(x * 2 + dx, y * 2 + dy); r += p.0 / 4; g += p.1 / 4; b += p.2 / 4 }
+    cp[y * cRow + x * 2] = UInt8(max(0, min(255, (128 - 0.168736 * r - 0.331264 * g + 0.5 * b).rounded())))
+    cp[y * cRow + x * 2 + 1] = UInt8(max(0, min(255, (128 + 0.5 * r - 0.418688 * g - 0.081312 * b).rounded())))
+  } }
+  CVPixelBufferUnlockBaseAddress(pic, [])
+  CVPixelBufferLockBaseAddress(mask, []); CVPixelBufferLockBaseAddress(depth, [])
+  let mRow = CVPixelBufferGetBytesPerRow(mask), dRow = CVPixelBufferGetBytesPerRow(depth)
+  let mp = CVPixelBufferGetBaseAddress(mask)!.assumingMemoryBound(to: UInt8.self)
+  let dp = CVPixelBufferGetBaseAddress(depth)!
+  for y in 0..<120 { for x in 0..<160 {
+    mp[y * mRow + x] = x < 80 ? 255 : 0
+    dp.advanced(by: y * dRow + x * 4).assumingMemoryBound(to: Float.self).pointee = 0.5
+  } }
+  CVPixelBufferUnlockBaseAddress(mask, []); CVPixelBufferUnlockBaseAddress(depth, [])
+
+  let scene = SCNScene()
+  scene.background.contents = small
+  let cam = SCNNode()
+  cam.camera = SCNCamera()
+  cam.camera?.fieldOfView = CGFloat(fovY)
+  cam.camera?.zNear = 0.01
+  cam.camera?.zFar = 100
+  scene.rootNode.addChildNode(cam)
+  let box = SCNNode(geometry: SCNBox(width: 1.2, height: 1.2, length: 0.1, chamferRadius: 0))
+  let red = SCNMaterial(); red.lightingModel = .constant; red.diffuse.contents = UIColor.red
+  box.geometry?.materials = [red]
+  box.simdPosition = simd_float3(0, 0, -2)
+  scene.rootNode.addChildNode(box)
+  let occ = HandOccluder(device: device)
+  let fy = Float(H) / 2 / tan(fovY * .pi / 360)
+  occ.setCamera(intrinsics: simd_float3x3(columns: (simd_float3(fy, 0, 0), simd_float3(0, fy, 0), simd_float3(Float(W) / 2, Float(H) / 2, 1))),
+                size: CGSize(width: W, height: H))
+  occ.node.simdWorldTransform = cam.simdWorldTransform
+  occ.show(picture: pic, mask: mask, depth: depth)
+  scene.rootNode.addChildNode(occ.node)
+  if occ.node.isHidden { aimProblems.append("occluder: sheet hidden with every texture given"); return }
+  let r = SCNRenderer(device: device, options: nil)
+  r.scene = scene
+  r.pointOfView = cam
+  let size = CGSize(width: W, height: H)
+  func shot() -> [UInt8] {
+    guard let img = r.snapshot(atTime: 0, with: size, antialiasingMode: .none).cgImage,
+          let c = CGContext(data: nil, width: W, height: H, bitsPerComponent: 8, bytesPerRow: W * 4, space: cs,
+                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return [] }
+    c.draw(img, in: CGRect(x: 0, y: 0, width: W, height: H))
+    let p = c.data!.assumingMemoryBound(to: UInt8.self)
+    return Array(UnsafeBufferPointer(start: p, count: W * H * 4))
+  }
+  let hidden = shot()
+  box.isHidden = true; occ.node.isHidden = true
+  let plain = shot()
+  guard hidden.count == plain.count, !hidden.isEmpty else { aimProblems.append("occluder: no render"); return }
+  // CGContext rows start at the top here as in the picture
+  func region(_ x0: Double, _ x1: Double, _ y0: Double, _ y1: Double, _ f: (Int) -> Void) {
+    for y in Int(y0 * Double(H))..<Int(y1 * Double(H)) { for x in Int(x0 * Double(W))..<Int(x1 * Double(W)) { f((y * W + x) * 4) } }
+  }
+  var diff = 0.0, n = 0.0
+  region(0.34, 0.46, 0.42, 0.58) { o in
+    for k in 0..<3 { diff += abs(Double(hidden[o + k]) - Double(plain[o + k])) }
+    n += 3
+  }
+  var redShare = 0.0, m = 0.0
+  region(0.54, 0.66, 0.42, 0.58) { o in
+    if hidden[o] > 180 && hidden[o + 1] < 70 && hidden[o + 2] < 70 { redShare += 1 }
+    m += 1
+  }
+  let mean = diff / max(1, n), share = redShare / max(1, m)
+  print(String(format: "occluder: masked part differs from the plain picture by %.1f levels; box shows on %.0f%% of the open part", mean, share * 100))
+  if mean > 14 { aimProblems.append(String(format: "occluder: her hand is drawn %.1f levels off the camera picture", mean)) }
+  if share < 0.9 { aimProblems.append(String(format: "occluder: the target is hidden outside her hand (%.0f%% shows)", share * 100)) }
+}
+occluderTest()
+
 if !aimProblems.isEmpty { print("FAIL: aim"); aimProblems.forEach { print("  ", $0) } }
 
 // close the video, make the sheets and the readable log, and check them

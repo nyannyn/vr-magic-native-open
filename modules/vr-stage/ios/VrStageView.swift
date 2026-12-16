@@ -37,6 +37,8 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   private let rightEye = SCNNode()
   private let game = Game()
   private let hands = HandTracker()
+  private lazy var occluder = HandOccluder(device: left.device)
+  private var mapChecked = false
   private var link: CADisplayLink?
   private var lastTick: CFTimeInterval = 0
   private var fps: Double = 0
@@ -57,12 +59,10 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   // where the main thread's time goes, for the play log
   private var tickMs: Double = 0, shotMs: Double = 0
   private var shotWay = ""
-  private var shotRenderer: SCNRenderer?
   // right eye fallback picture: set on the main thread, read on ARKit's queue
   private let bgLock = NSLock()
   private var rightBgBusy = false, wantRightBg = false, flipRightBg = false
   private let arQueue = DispatchQueue(label: "vrstage.ar", qos: .userInteractive)
-  private var rendererChecked = false, rendererFailed = false
   private var lat = Latency()
   private var maxTickGap: Double = 0
   private var startT: CFTimeInterval = 0
@@ -133,6 +133,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     leftEye.backgroundColor = .black
     leftEyeNode.camera = SCNCamera()
     game.scene.rootNode.addChildNode(leftEyeNode)
+    game.scene.rootNode.addChildNode(occluder.node)
     leftEye.pointOfView = leftEyeNode
 
     rightBackground.contentMode = .scaleAspectFill
@@ -293,6 +294,9 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     let cfg = ARWorldTrackingConfiguration()
     cfg.planeDetection = [.horizontal]
     cfg.worldAlignment = .gravity
+    // her hand hides the target behind it: ARKit marks where a person is and how far (see HandOccluder)
+    let canHide = ARWorldTrackingConfiguration.supportsFrameSemantics(.personSegmentationWithDepth)
+    if canHide { cfg.frameSemantics.insert(.personSegmentationWithDepth) }
     left.session.run(cfg, options: [.resetTracking, .removeExistingAnchors])
     UIApplication.shared.isIdleTimerDisabled = true
     if motion.isDeviceMotionAvailable {
@@ -310,12 +314,15 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     startT = CACurrentMediaTime()
     eyeChecked = false
     planeCount = 0; trackedSince = nil; stillSince = nil; lastLook = nil
+    mapChecked = false
+    occluder.node.isHidden = true
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.recorder?.event("handHides", ["on": canHide]) }
     targetChecked = false
     if techError?.hasPrefix("eyes not mirrored") == true { techError = nil }
     if calibrate {
       game.say("放進眼鏡看：兩個紅十字要合成一個，格線要直", secs: 30)
     } else {
-      game.say("看著桌面或地板，點一下螢幕放練習靶", secs: 6)
+      game.say("看看四周的地板或桌面，畫面穩定後練習靶會自己出現", secs: 6)
     }
     emit("ready")
     DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.emitLive() }
@@ -357,6 +364,10 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     }
     if running, let f = left.session.currentFrame {
       hands.setToView(f.displayTransform(for: orientation, viewportSize: CGSize(width: 1, height: 1)))
+      occluder.setCamera(intrinsics: f.camera.intrinsics, size: f.camera.imageResolution)
+      occluder.node.simdWorldTransform = f.camera.transform
+      occluder.show(picture: f.capturedImage, mask: f.segmentationBuffer, depth: f.estimatedDepthData)
+      if !mapChecked, t - startT > 3 { checkHandMap(f) }
     }
     if running { takeHands() }
     watchForTarget(t)
@@ -418,43 +429,14 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     tickMs = tickMs == 0 ? spent : tickMs * 0.95 + spent * 0.05
   }
 
-  /// The picture for the recording. ARSCNView.snapshot() draws the whole eye again at full size and waits for it
-  /// on the main thread, which cost the game its frame rate. A small offscreen renderer of the same scene and camera
-  /// draws only the 640 pixels the video keeps. It needs the camera picture as the scene background
-  /// (ARSCNView puts it there); if it is not there, the full snapshot is used.
+  /// The picture for the recording, as ARKit's own view draws it. A small offscreen renderer was used before, but
+  /// it drew the camera picture turned 90°, so in the recording the hand joints and the shield looked off her hand.
+  /// The AR view draws at 1x, so its snapshot is cheap enough (its time is logged as shotMs).
   private func shotPicture(_ t: CFTimeInterval) -> UIImage {
-    let size = left.bounds.size
-    guard !rendererFailed, let pov = left.pointOfView, game.scene.background.contents != nil, size.width > 0, size.height > 0 else {
-      shotWay = "snapshot"
-      return left.snapshot()
-    }
-    let r: SCNRenderer
-    if let made = shotRenderer {
-      r = made
-    } else {
-      r = SCNRenderer(device: left.device, options: nil)
-      r.scene = game.scene
-      r.overlaySKScene = game.hud.makeScene()
-      game.hud.layout(size: size)
-      shotRenderer = r
-    }
-    r.pointOfView = pov
-    shotWay = "renderer"
-    let w = Recorder.shotWidth
-    let px = CGSize(width: w, height: (w * size.height / size.width / 2).rounded() * 2)
-    let img = r.snapshot(atTime: t, with: px, antialiasingMode: .none)
-    if !rendererChecked {
-      // the camera picture may not draw outside ARSCNView on some phones: then the picture is nearly black
-      rendererChecked = true
-      if VrStageView.brightness(img) < 0.02 {
-        rendererFailed = true
-        recorder?.event("error", ["message": "small renderer drew no camera picture; using full snapshots"])
-        shotWay = "snapshot"
-        return left.snapshot()
-      }
-    }
-    return img
+    shotWay = "snapshot"
+    return left.snapshot()
   }
+
 
   /// average brightness 0...1, from an 8x8 copy of the picture
   private static func brightness(_ img: UIImage) -> CGFloat {
@@ -707,6 +689,27 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   }
 
   // ---------- hands ----------
+  /// Once a play, 3 s in: a hand at arm's length, placed in the world from the camera picture (as the shield and
+  /// the laser are), must show in the AR view where the camera picture shows that picture point (as the hand
+  /// joints in the recording are drawn). Logged as handMap, in view points; a few points is fine.
+  private func checkHandMap(_ f: ARFrame) {
+    mapChecked = true
+    let cam = CameraGeometry(f)
+    var worst: CGFloat = 0
+    var o: [String: Any] = [:]
+    for (i, p) in [CGPoint(x: 0.3, y: 0.7), CGPoint(x: 0.7, y: 0.3), CGPoint(x: 0.5, y: 0.5)].enumerated() {
+      let w = cam.world(p, depth: HandAim.tipDepth)
+      let pr = left.projectPoint(SCNVector3(w.x, w.y, w.z))
+      let v = viewPoint(p, f)
+      let off = hypot(CGFloat(pr.x) - v.x, CGFloat(pr.y) - v.y)
+      worst = max(worst, off)
+      o["p\(i)"] = [Recorder.r2(Float(v.x)), Recorder.r2(Float(v.y)), Recorder.r2(Float(pr.x)), Recorder.r2(Float(pr.y))]
+    }
+    o["worstPts"] = Recorder.r2(Float(worst))
+    o["view"] = [Recorder.r2(Float(left.bounds.width)), Recorder.r2(Float(left.bounds.height))]
+    recorder?.event("handMap", o)
+  }
+
   /// camera picture point (0...1, top left) -> point in the left eye view
   private func viewPoint(_ p: CGPoint, _ frame: ARFrame) -> CGPoint {
     let size = left.bounds.size
