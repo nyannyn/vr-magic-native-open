@@ -725,10 +725,10 @@ func occluderTest() {
   let kx = (Float(0.4 * Double(W)) - Float(W) / 2) / fy * 6, kr = Float(0.05 * Double(H)) / fy * 6
   occ.keepOut(center: simd_float3(kx, 0, -6), edge: simd_float3(kx + kr, 0, -6))
   let kept = shot()
-  var inShare = 0.0, k = 0.0
+  var inShare = 0.0, inAll = 0.0
   region(0.385, 0.415, 0.475, 0.525) { o in
     if kept[o] > 180 && kept[o + 1] < 70 && kept[o + 2] < 70 { inShare += 1 }
-    k += 1
+    inAll += 1
   }
   var stillHid = 0.0, k2 = 0.0
   region(0.2, 0.3, 0.42, 0.58) { o in
@@ -736,11 +736,37 @@ func occluderTest() {
     k2 += 3
   }
   occ.keepOut(center: nil, edge: nil)
-  print(String(format: "occluder: inside the shield's circle the hand sheet steps aside on %.0f%%; elsewhere still %.1f levels off the picture", inShare * 100, stillHid / max(1, k2)))
-  if inShare < 0.9 { aimProblems.append(String(format: "occluder: her hand still covers the shield (%.0f%% clear)", inShare * 100)) }
+  print(String(format: "occluder: inside the shield's circle the hand sheet steps aside on %.0f%%; elsewhere still %.1f levels off the picture", inShare / max(1, inAll) * 100, stillHid / max(1, k2)))
+  if inShare / max(1, inAll) < 0.9 { aimProblems.append(String(format: "occluder: her hand still covers the shield (%.0f%% clear)", inShare / max(1, inAll) * 100)) }
   if stillHid / max(1, k2) > 14 { aimProblems.append("occluder: the shield's gap spread over the whole hand") }
 }
 occluderTest()
+
+/// the fireball up close, saved for a look: a white-hot middle with flames above it
+func fireballLook() {
+  let scene = SCNScene()
+  scene.background.contents = UIColor(white: 0.12, alpha: 1)
+  let cam = SCNNode(); cam.camera = SCNCamera(); cam.camera?.zNear = 0.01
+  scene.rootNode.addChildNode(cam)
+  let ball = FireArt.node(radius: 0.09)
+  ball.simdPosition = simd_float3(0, 0, -0.6)
+  scene.rootNode.addChildNode(ball)
+  let r = SCNRenderer(device: device, options: nil)
+  r.scene = scene; r.pointOfView = cam
+  let img = r.snapshot(atTime: 0, with: CGSize(width: 400, height: 400), antialiasingMode: .multisampling4X)
+  try? img.pngData()?.write(to: outDir.appendingPathComponent("fireball.png"))
+  guard let cg = img.cgImage, let c = CGContext(data: nil, width: 400, height: 400, bitsPerComponent: 8, bytesPerRow: 1600,
+                                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+    aimProblems.append("fireball look: no render"); return
+  }
+  c.draw(cg, in: CGRect(x: 0, y: 0, width: 400, height: 400))
+  let p = c.data!.assumingMemoryBound(to: UInt8.self)
+  let mid = (200 * 400 + 200) * 4, top = (130 * 400 + 200) * 4
+  print("fireball look: middle", p[mid], p[mid + 1], p[mid + 2], "above it", p[top], p[top + 1], p[top + 2])
+  if p[mid] < 230 || p[mid + 1] < 200 { aimProblems.append("fireball look: the middle is not white-hot") }
+  if p[top] < 150 || p[top] <= p[top + 2] { aimProblems.append("fireball look: no flame above the ball") }
+}
+fireballLook()
 
 if !aimProblems.isEmpty { print("FAIL: aim"); aimProblems.forEach { print("  ", $0) } }
 

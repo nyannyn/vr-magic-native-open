@@ -88,6 +88,7 @@ final class Game {
     buildCharge()
     haptic.prepare()
     ShieldArt.warm()
+    FireArt.warm()
   }
 
   // ---------- small helpers ----------
@@ -294,13 +295,9 @@ final class Game {
   }
 
   // ---------- spells ----------
+  /// a ball of fire: white-hot core, orange glow, flames licking up and a little smoke (FireArt)
   private func fireballNode(_ color: UIColor) -> SCNNode {
-    let n = SCNNode()
-    let core = SCNNode(geometry: SCNSphere(radius: 0.05))
-    core.geometry?.materials = [Game.flat(UIColor(red: 1, green: 0.95, blue: 0.75, alpha: 1))]
-    n.addChildNode(core)
-    n.addChildNode(Game.glow(color, size: 0.2))
-    return n
+    FireArt.node(radius: 0.09)
   }
 
   private func castFireball(from origin: simd_float3?, ms: Double? = nil) {
