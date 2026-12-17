@@ -790,7 +790,8 @@ func fireballLook() {
   let mid = (200 * 400 + 200) * 4, top = (130 * 400 + 200) * 4
   print("fireball look: middle", p[mid], p[mid + 1], p[mid + 2], "above it", p[top], p[top + 1], p[top + 2])
   if p[mid] < 230 || p[mid + 1] < 200 { aimProblems.append("fireball look: the middle is not white-hot") }
-  if p[top] < 150 || p[top] <= p[top + 2] { aimProblems.append("fireball look: no flame above the ball") }
+  // an orange-red flame tongue there (the big flame is painted on since 7ff1ee5, a little less bright on a dark room)
+  if p[top] < 130 || Int(p[top]) < Int(p[top + 2]) + 60 { aimProblems.append("fireball look: no flame above the ball") }
 }
 fireballLook()
 handInFrontTest()
@@ -956,7 +957,7 @@ func handInFrontTest() {
     let share = alone > 0 ? seen / alone : 0
     print(String(format: "hand in front: %@ over her hand changes the picture %.1f levels with the hand sheet, %.1f without (%.0f%% shows) %@",
                  what, seen, alone, share * 100, log(game, occ)))
-    if alone < 8 { aimProblems.append(String(format: "hand in front: the %@ barely shows on a bright hand even with no hand sheet (%.1f levels)", what, alone)) }
+    if alone < (what == "shield" ? 20 : 8) { aimProblems.append(String(format: "hand in front: the %@ barely shows on a bright hand even with no hand sheet (%.1f levels)", what, alone)) }
     if share < 0.7 { aimProblems.append(String(format: "hand in front: her hand covers the %@ (%.0f%% shows)", what, share * 100)) }
     saved[what] = with
   }

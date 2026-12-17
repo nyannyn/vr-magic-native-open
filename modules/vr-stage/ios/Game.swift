@@ -504,9 +504,24 @@ final class Game {
       spin.addChildNode(n)
       return n
     }
-    _ = layer(art.disc, 1, Game.shieldOrder)
-    let band = layer(art.band, 0.95, Game.shieldOrder + 1)
-    let star = layer(art.star, 0.85, Game.shieldOrder + 2)
+    // under the bright lines, the same lines in dark blue: on a bright hand the white-blue lines alone came out
+    // pale lavender (Mac test, 7ff1ee5); the dark copy gives them an edge, and on a dark room it hardly shows
+    func shade(_ on: SCNNode, _ img: UIImage, _ order: Int) {
+      let plane = SCNPlane(width: side, height: side)
+      let m = Game.painted(img, opacity: 0.7)
+      m.diffuse.mipFilter = .linear
+      m.multiply.contents = UIColor(red: 0.05, green: 0.12, blue: 0.45, alpha: 1)
+      plane.materials = [m]
+      let n = SCNNode(geometry: plane)
+      n.renderingOrder = order
+      n.simdScale = simd_float3(1.02, 1.02, 1)
+      on.addChildNode(n)
+    }
+    _ = layer(art.disc, 0.55, Game.shieldOrder)
+    let band = layer(art.band, 0.95, Game.shieldOrder + 3)
+    let star = layer(art.star, 0.9, Game.shieldOrder + 4)
+    shade(band, art.band, Game.shieldOrder + 1)
+    shade(star, art.star, Game.shieldOrder + 2)
     let raisedAt = t
     // drawn last and over everything: it is far away only so both eyes agree, it is still in front of the target
     shield.enumerateHierarchy { n, _ in

@@ -490,7 +490,13 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
       return true
     }
     guard drawn else { return [] }
-    return (0..<64).map { i in (Double(px[i * 4]) + Double(px[i * 4 + 1]) + Double(px[i * 4 + 2])) / 3 }
+    var out: [Double] = []
+    out.reserveCapacity(64)
+    for i in 0..<64 {
+      let r = Double(px[i * 4]), g = Double(px[i * 4 + 1]), b = Double(px[i * 4 + 2])
+      out.append((r + g + b) / 3)
+    }
+    return out
   }
   private static func correlation(_ a: [Double], _ b: [Double]) -> Double {
     guard a.count == b.count, a.count > 1 else { return 0 }
