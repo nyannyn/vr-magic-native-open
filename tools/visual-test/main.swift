@@ -1110,6 +1110,24 @@ func monsterTest() {
     r.pointOfView = look
     try? r.snapshot(atTime: 0, with: CGSize(width: 400, height: 400), antialiasingMode: .multisampling4X).pngData()?
       .write(to: outDir.appendingPathComponent("bag-dropped.png"))
+    // measured without the soft glow behind it, so only the paper itself counts
+    var glows: [SCNNode] = []
+    game.scene.rootNode.enumerateHierarchy { n, _ in if n.name == "bagGlow" { glows.append(n) } }
+    glows.forEach { $0.isHidden = true }
+    let bagImg = r.snapshot(atTime: 0, with: CGSize(width: 400, height: 400), antialiasingMode: .multisampling4X)
+    glows.forEach { $0.isHidden = false }
+    // the paper's own light colour (the background is a mid grey)
+    var lookWhite = 0.0
+    let lookGold = 0
+    if let cg = bagImg.cgImage, let c = CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 256,
+                                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+      c.draw(cg, in: CGRect(x: 0, y: 0, width: 64, height: 64))
+      let px = c.data!.assumingMemoryBound(to: UInt8.self)
+      var n = 0
+      for i in stride(from: 0, to: 64 * 64 * 4, by: 4) where px[i] > 150 && px[i + 1] > 150 && px[i + 2] > 140 { n += 1 }
+      lookWhite = Double(n) / Double(64 * 64)
+    }
+    print(String(format: "bag: white paper share %.2f%%", lookWhite * 100))
     look.removeFromParentNode()
     r.pointOfView = cam
     // a hand far from the bag's direction does not take it, even standing next to it
@@ -1126,6 +1144,7 @@ func monsterTest() {
     let fireballs = (game.debugState["counts"] as? [String: Int])?["fireball"] ?? 0
     print(String(format: "bag: floats %.2f m above the floor, %.2f m from her; hand elsewhere took %d, reaching took %d, bags left %d, fireballs %d",
                  spot.y, simd_length(simd_float2(spot.x, spot.z)), tookWrongly, game.bagsCollected, game.droppedBagSpots.count, fireballs))
+    if lookGold == 0 && lookWhite < 0.01 { aimProblems.append(String(format: "bag: the floating bag is not visible (%.2f%% white)", lookWhite * 100)) }
     if tookWrongly != 0 { aimProblems.append("bag: picked up by a hand that was not reaching for it") }
     if game.bagsCollected != 1 || !game.droppedBagSpots.isEmpty { aimProblems.append("bag: reaching for it did not pick it up") }
     if fireballs != 0 { aimProblems.append("bag: picking it up cast a fireball") }

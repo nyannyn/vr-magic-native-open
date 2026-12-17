@@ -369,15 +369,17 @@ final class Game {
     let n = SCNNode()
     n.simdPosition = p
     scene.rootNode.addChildNode(n)
-    fly.removeFromParentNode()
-    fly.simdTransform = matrix_identity_float4x4
-    n.addChildNode(fly)
+    // a copy of the flying paper (the flying one is removed when its flight effect ends)
+    let paper = fly.clone()
+    paper.simdTransform = matrix_identity_float4x4
+    n.addChildNode(paper)
     let bb = SCNBillboardConstraint(); bb.freeAxes = .Y
     n.constraints = [bb]
     // a soft white glow behind it, so it reads as something to pick up
     let g = Game.glow(UIColor(white: 1, alpha: 1), size: 0.34)
     g.opacity = 0.5
     g.simdPosition = simd_float3(0, 0, -0.02)
+    g.name = "bagGlow"
     n.addChildNode(g)
     droppedBags.append((n, p, Game.now()))
     if droppedBags.count > 3 { droppedBags.removeFirst().node.removeFromParentNode() }
