@@ -88,6 +88,7 @@ final class Game {
     beamHit = Game.glow(UIColor(red: 1, green: 0.23, blue: 0.36, alpha: 1), size: 0.2)
     scene.rootNode.addChildNode(rig)
     buildTarget()
+    ImpactArt.warm()
     buildBeam()
     buildCharge()
     haptic.prepare()
@@ -701,6 +702,88 @@ final class Game {
     FireArt.node(radius: 0.09, base: mine ? Game.overHandOrder : 0)
   }
 
+  // ---------- where a fireball lands (asked 12-17: 「我的火球砸到不同地方 要有幾秒鐘的地面、牆壁、物品損傷效果」) ----------
+  /// Finds the first real surface along a straight line (from, direction, longest distance): its point and the
+  /// way it faces. The phone fills this in with ARKit (floors, walls, table tops and things it can make out); nil
+  /// when nothing is found.
+  var surfaceHit: ((simd_float3, simd_float3, Float) -> (point: simd_float3, normal: simd_float3)?)?
+  /// the floor's height, from the lowest flat surface the phone found, for when the line finds nothing else
+  var floorY: Float?
+  /// what the last fireball that missed hit: for the log
+  var onImpact: (([String: Any]) -> Void)?
+  static let markSecs: Float = 5
+  private(set) var marksShown = 0
+  private var marks: [SCNNode] = []
+  var liveMarks: [SCNNode] { marks.filter { $0.parent != nil } }
+
+  /// where a fireball thrown from `start` along `dir` meets a surface, if anything is in the way within 8 m
+  private func fireballLanding(from start: simd_float3, dir: simd_float3) -> (point: simd_float3, normal: simd_float3, way: String)? {
+    if let f = surfaceHit, let h = f(start, dir, 8) { return (h.point, simd_normalize(h.normal), "surface") }
+    let fy = floorY ?? (targetPlaced ? home.y : nil)
+    if let y = fy, dir.y < -0.03 {
+      let k = (y - start.y) / dir.y
+      if k > 0.1 && k < 8 { return (start + dir * k, simd_float3(0, 1, 0), "floor") }
+    }
+    return nil
+  }
+
+  /// the burn mark: a charred, cracked patch with glowing embers that cool, a flash and a puff of smoke, lying flat
+  /// on the surface. It stays for `markSecs` and fades away.
+  private func scorch(at p: simd_float3, normal n: simd_float3, way: String, dist: Float) {
+    marksShown += 1
+    let kind = n.y > 0.6 ? "floor" : n.y < -0.6 ? "ceiling" : "wall"
+    onImpact?(["surface": kind, "way": way, "dist": Recorder.r2(dist), "at": [Recorder.r2(p.x), Recorder.r2(p.y), Recorder.r2(p.z)]])
+    let art = ImpactArt.art
+    let node = SCNNode()
+    // a little off the surface toward her, so it is not lost in it
+    node.simdPosition = p + n * 0.006
+    node.simdOrientation = simd_quatf(from: simd_float3(0, 0, 1), to: n) * simd_quatf(angle: Float.random(in: 0..<(2 * .pi)), axis: simd_float3(0, 0, 1))
+    let sz: CGFloat = 0.34
+    let charMat = Game.painted(art.char)
+    charMat.writesToDepthBuffer = false
+    charMat.isDoubleSided = true
+    let ch = SCNNode(geometry: SCNPlane(width: sz, height: sz)); ch.geometry?.materials = [charMat]; ch.renderingOrder = 20
+    let emberMat = Game.additive(art.embers)
+    emberMat.writesToDepthBuffer = false
+    emberMat.isDoubleSided = true
+    let em = SCNNode(geometry: SCNPlane(width: sz, height: sz)); em.geometry?.materials = [emberMat]; em.renderingOrder = 21
+    node.addChildNode(ch); node.addChildNode(em)
+    // the bright flash where it struck
+    let flash = Game.glow(UIColor(red: 1, green: 0.6, blue: 0.2, alpha: 1), size: 0.5)
+    flash.simdPosition = simd_float3(0, 0, 0.04)
+    node.addChildNode(flash)
+    // a puff of grey smoke rising off it
+    let smoke = SCNParticleSystem()
+    smoke.particleImage = Game.glowImage(.white)
+    smoke.particleColor = UIColor(white: 0.35, alpha: 0.5)
+    smoke.birthRate = 30; smoke.emissionDuration = 1.6; smoke.loops = false
+    smoke.particleLifeSpan = 1.4; smoke.particleSize = 0.06; smoke.particleSizeVariation = 0.03
+    smoke.particleVelocity = 0.25; smoke.spreadingAngle = 25
+    smoke.emittingDirection = SCNVector3(0, 0, 1)
+    smoke.acceleration = SCNVector3(0, 0, 0)
+    smoke.emitterShape = SCNSphere(radius: 0.05)
+    smoke.blendMode = .alpha
+    smoke.particleColorVariation = SCNVector4(0, 0, 0.1, 0)
+    em.addParticleSystem(smoke)
+    burst(p + n * 0.03, UIColor(red: 1, green: 0.42, blue: 0.1, alpha: 1), count: 160)
+    marks.append(node)
+    if marks.count > 8 { marks.removeFirst().removeFromParentNode() }
+    var age: Float = 0
+    addEffect(node) { dt in
+      age += dt
+      flash.opacity = CGFloat(max(0, 1 - age / 0.35))
+      // the embers glow, flicker a little and cool down over about 2.5 s
+      let hot = max(0, 1 - age / 2.5)
+      em.opacity = CGFloat(hot * (0.85 + 0.15 * Float.random(in: 0...1)))
+      // the char stays, then fades out over the last 1.5 s
+      ch.opacity = CGFloat(min(1, max(0, (Game.markSecs - age) / 1.5)))
+      return age < Game.markSecs
+    }
+  }
+
+  /// for the Mac test: throw a fireball straight ahead, as the gesture does
+  func throwFireballForTest() { castFireball(from: nil) }
+
   private func castFireball(from origin: simd_float3?, ms: Double? = nil) {
     if mp < Game.fireCost { say("魔力不夠（火球要 \(Int(Game.fireCost))）"); return }
     mp -= Game.fireCost
@@ -717,6 +800,9 @@ final class Game {
     node.simdPosition = start
     lastFireball = node
     var gone: Float = 0
+    // the straight line it flies along: where (if anywhere) it will strike the room
+    let landing = fireballLanding(from: start, dir: dir)
+    let landAt = landing.map { simd_distance($0.point, start) } ?? .infinity
     haptic.impactOccurred()
     hud.shout("火球", color: color, secs: 0.6)
     addEffect(node) { [weak self] dt in
@@ -728,6 +814,10 @@ final class Game {
         self.burst(node.simdPosition, color)
         self.hitTarget(Game.fireDamage)
         self.say("打中雞排怪 −\(Int(Game.fireDamage))")
+        return false
+      }
+      if let l = landing, gone >= landAt {
+        self.scorch(at: l.point, normal: l.normal, way: l.way, dist: landAt)
         return false
       }
       if gone > 8 { self.burst(node.simdPosition, color, count: 80); return false }

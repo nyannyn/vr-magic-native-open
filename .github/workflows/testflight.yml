@@ -120,7 +120,7 @@ jobs:
             -Fsystem "$SDK/System/iOSSupport/System/Library/Frameworks" \
             -Xlinker -rpath -Xlinker /System/iOSSupport/System/Library/Frameworks \
             -swift-version 5 \
-            Game.swift Hud.swift HandPose.swift HandAim.swift CameraGeometry.swift LensFix.swift HeadPredict.swift Recorder.swift LiveServer.swift PlayVideo.swift PlayPack.swift Occluder.swift ShieldArt.swift FireArt.swift CutletArt.swift \
+            Game.swift Hud.swift HandPose.swift HandAim.swift CameraGeometry.swift LensFix.swift HeadPredict.swift Recorder.swift LiveServer.swift PlayVideo.swift PlayPack.swift Occluder.swift ShieldArt.swift FireArt.swift CutletArt.swift ImpactArt.swift \
             ../../../tools/visual-test/main.swift -o "$RUNNER_TEMP/visual-test"
       - name: Run it
         run: |

@@ -178,6 +178,27 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
       }
     }
     game.onCharge = { [weak self] what, ms in self?.recorder?.event("charge", ["gesture": what, "ms": ms]) }
+    // where a fireball that misses strikes the room: ARKit finds the first surface along its line, from the planes
+    // it has found and the ones it can make out on the spot (with a LiDAR phone, from real depth)
+    game.surfaceHit = { [weak self] from, dir, far in
+      guard let self = self else { return nil }
+      for allow in [ARRaycastQuery.Target.existingPlaneGeometry, .estimatedPlane] {
+        let q = ARRaycastQuery(origin: from, direction: dir, allowing: allow, alignment: .any)
+        let hits = self.left.session.raycast(q).filter {
+          let p = simd_float3($0.worldTransform.columns.3.x, $0.worldTransform.columns.3.y, $0.worldTransform.columns.3.z)
+          let d = simd_dot(p - from, dir)
+          return d > 0.15 && d < far
+        }
+        if let h = hits.first {
+          let c = h.worldTransform.columns
+          return (simd_float3(c.3.x, c.3.y, c.3.z), simd_float3(c.1.x, c.1.y, c.1.z))
+        }
+      }
+      return nil
+    }
+    game.onImpact = { [weak self] info in
+      DispatchQueue.main.async { self?.recorder?.event("fireImpact", info) }
+    }
 
     // leaving the app ends the play, so its video is closed and saved; coming back starts a new one
     let nc = NotificationCenter.default
@@ -300,7 +321,8 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     }
     running = true
     let cfg = ARWorldTrackingConfiguration()
-    cfg.planeDetection = [.horizontal]
+    // walls too, so a fireball that misses can leave its mark on them
+    cfg.planeDetection = [.horizontal, .vertical]
     cfg.worldAlignment = .gravity
     // her hand hides the target behind it: ARKit marks where a person is and how far (see HandOccluder)
     let canHide = ARWorldTrackingConfiguration.supportsFrameSemantics(.personSegmentationWithDepth)
@@ -731,9 +753,13 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     let planes = anchors.compactMap { $0 as? ARPlaneAnchor }
     if planes.isEmpty { return }
     let ys = planes.map { ($0.transform.columns.3.y * 100).rounded() / 100 }
+    let floors = planes.filter { $0.alignment == .horizontal }.map { $0.transform.columns.3.y }
+    let walls = planes.filter { $0.alignment == .vertical }.count
     DispatchQueue.main.async { [weak self] in
       guard let self = self else { return }
-      self.recorder?.event("plane", ["count": planes.count, "y": ys])
+      self.recorder?.event("plane", ["count": planes.count, "y": ys, "walls": walls])
+      // the lowest flat surface is most likely the floor (a fireball thrown down at it lands there)
+      if let low = floors.min(), low < (self.game.floorY ?? .infinity) { self.game.floorY = low }
       self.planeCount += planes.count
     }
   }

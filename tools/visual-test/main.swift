@@ -809,6 +809,7 @@ func fireballLook() {
 fireballLook()
 handInFrontTest()
 monsterTest()
+impactTest()
 
 if !aimProblems.isEmpty { print("FAIL: aim"); aimProblems.forEach { print("  ", $0) } }
 
@@ -1200,4 +1201,78 @@ func monsterTest() {
   if throwTimes.contains(where: { th in th > Game.windUpSecs + 0.1 && !windUps.contains(where: { abs(th - $0 - Game.windUpSecs) < 0.05 }) }) { aimProblems.append("monster attack: wind-up is not before every throw") }
   if !shotWindUp || !shotBomb { aimProblems.append("monster attack: no wind-up or bomb picture") }
 
+}
+
+
+/// A fireball that misses (12-17): it leaves a burn mark where it strikes a wall or the floor, glowing at first,
+/// then cooling, and gone after a few seconds. Also the fallback when the phone finds no surface: the floor height.
+func impactTest() {
+  guard let device = device else { return }
+  func run(_ name: String, pitchDeg: Float, useSurfaces: Bool) {
+    let game = Game()
+    // a plain room: a light grey wall 2.5 m ahead and a darker floor
+    let wall = SCNNode(geometry: SCNPlane(width: 8, height: 4)); wall.simdPosition = simd_float3(0, 2, -2.5)
+    let floor = SCNNode(geometry: SCNPlane(width: 8, height: 8)); floor.eulerAngles.x = -.pi / 2; floor.simdPosition = simd_float3(0, 0, -1)
+    for (n, w) in [(wall, 0.62), (floor, 0.45)] as [(SCNNode, CGFloat)] {
+      let m = SCNMaterial(); m.lightingModel = .constant; m.diffuse.contents = UIColor(white: w, alpha: 1); n.geometry?.materials = [m]
+      game.scene.rootNode.addChildNode(n)
+    }
+    let cam = SCNNode(); cam.camera = SCNCamera(); cam.camera?.zNear = 0.01
+    cam.simdPosition = simd_float3(0, 1.4, 0)
+    cam.eulerAngles.x = pitchDeg * .pi / 180
+    game.scene.rootNode.addChildNode(cam)
+    game.camera = cam.simdWorldTransform
+    var hit: [String: Any]?
+    game.onImpact = { hit = $0 }
+    if useSurfaces {
+      game.surfaceHit = { from, dir, far in
+        var best: (point: simd_float3, normal: simd_float3)?
+        var bestK = far
+        if dir.z < -0.01 { let k = (-2.5 - from.z) / dir.z; if k > 0, k < bestK { bestK = k; best = (from + dir * k, simd_float3(0, 0, 1)) } }
+        if dir.y < -0.01 { let k = (0 - from.y) / dir.y; if k > 0, k < bestK { bestK = k; best = (from + dir * k, simd_float3(0, 1, 0)) } }
+        return best
+      }
+    } else {
+      game.floorY = 0
+    }
+    game.update(dt: 1 / 60)
+    game.throwFireballForTest()
+    let r = SCNRenderer(device: device, options: nil)
+    r.scene = game.scene; r.pointOfView = cam
+    func shares(_ img: UIImage) -> (dark: Double, ember: Double) {
+      guard let cg = img.cgImage, let c = CGContext(data: nil, width: 128, height: 128, bitsPerComponent: 8, bytesPerRow: 512,
+                                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return (0, 0) }
+      c.draw(cg, in: CGRect(x: 0, y: 0, width: 128, height: 128))
+      let p = c.data!.assumingMemoryBound(to: UInt8.self)
+      var dark = 0, ember = 0
+      for i in stride(from: 0, to: 128 * 128 * 4, by: 4) {
+        let lum = (Int(p[i]) + Int(p[i + 1]) + Int(p[i + 2])) / 3
+        if lum < 45 { dark += 1 }
+        if p[i] > 200 && p[i + 1] > 70 && p[i + 1] < 210 && p[i + 2] < 110 { ember += 1 }
+      }
+      return (Double(dark) / 16384, Double(ember) / 16384)
+    }
+    var t: Float = 0
+    func step(to secs: Float) { while t < secs { clockT += 1.0 / 60; game.update(dt: 1 / 60); t += 1 / 60 } }
+    step(to: 0.9)
+    let first = r.snapshot(atTime: 0, with: CGSize(width: 480, height: 360), antialiasingMode: .multisampling4X)
+    try? first.pngData()?.write(to: outDir.appendingPathComponent("scorch-\(name).png"))
+    let a = shares(first)
+    step(to: 3.2)
+    let b = shares(r.snapshot(atTime: 0, with: CGSize(width: 480, height: 360), antialiasingMode: .multisampling4X))
+    step(to: 6)
+    let c = shares(r.snapshot(atTime: 0, with: CGSize(width: 480, height: 360), antialiasingMode: .multisampling4X))
+    let surf = hit?["surface"] as? String ?? "-", way = hit?["way"] as? String ?? "-"
+    print(String(format: "impact %@: struck %@ (%@); dark %.1f%% ember %.2f%% at 0.9 s, ember %.2f%% at 3.2 s, dark %.2f%% and %d marks at 6 s",
+                 name, surf, way, a.dark * 100, a.ember * 100, b.ember * 100, c.dark * 100, game.liveMarks.count))
+    let want = name == "wall" ? "wall" : "floor"
+    if game.marksShown != 1 || surf != want { aimProblems.append("impact \(name): no burn mark on the \(want) (\(surf))") }
+    if a.dark < 0.004 { aimProblems.append(String(format: "impact %@: the burn mark hardly shows (%.2f%% dark)", name, a.dark * 100)) }
+    if a.ember < 0.001 { aimProblems.append("impact \(name): no glowing embers at first") }
+    if b.ember > a.ember * 0.6 { aimProblems.append("impact \(name): the embers did not cool down") }
+    if !game.liveMarks.isEmpty || c.dark > 0.002 { aimProblems.append("impact \(name): the mark did not go away after a few seconds") }
+  }
+  run("wall", pitchDeg: -8, useSurfaces: true)
+  run("floor", pitchDeg: -40, useSurfaces: true)
+  run("floor-fallback", pitchDeg: -40, useSurfaces: false)
 }
