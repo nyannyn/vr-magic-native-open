@@ -48,14 +48,18 @@ enum FireArt {
   private static func flame() -> UIImage {
     draw(size.width, size.height) { g in
       let layers: [(CGFloat, UIColor, CGFloat)] = [
-        (1.0, UIColor(red: 0.95, green: 0.22, blue: 0.05, alpha: 0.75), 22),
-        (0.8, UIColor(red: 1, green: 0.5, blue: 0.08, alpha: 0.9), 16),
-        (0.58, UIColor(red: 1, green: 0.8, blue: 0.3, alpha: 1), 12),
-        (0.36, UIColor(red: 1, green: 0.97, blue: 0.82, alpha: 1), 10),
+        (1.0, UIColor(red: 0.95, green: 0.22, blue: 0.05, alpha: 0.8), 14),
+        (0.82, UIColor(red: 1, green: 0.5, blue: 0.08, alpha: 0.95), 12),
+        (0.6, UIColor(red: 1, green: 0.8, blue: 0.3, alpha: 1), 10),
+        (0.38, UIColor(red: 1, green: 0.97, blue: 0.82, alpha: 1), 9),
       ]
+      // each layer is drawn only as its blurred shadow (the shape itself lands off the picture), so the
+      // flames are soft all over instead of hard bands
+      let away: CGFloat = 2000
       for (k, col, blur) in layers {
         g.saveGState()
-        g.setShadow(offset: .zero, blur: blur, color: col.cgColor)
+        g.setShadow(offset: CGSize(width: -away, height: 0), blur: blur, color: col.cgColor)
+        g.translateBy(x: away, y: 0)
         g.setFillColor(col.cgColor)
         g.addPath(flamePath(k))
         g.fillPath()
