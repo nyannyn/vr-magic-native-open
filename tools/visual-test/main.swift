@@ -392,12 +392,19 @@ do {
     game.scene.rootNode.addChildNode(cam)
     game.camera = cam.simdWorldTransform
     game.update(dt: 1 / 60)
-    var firstFire: Int?
+    var firstFire: Int?, firstShield: Int?
     for (i, h) in sq.steps.enumerated() {
       clockT += 1.0 / 60
       game.hands(h)
       game.update(dt: 1 / 60)
       if firstFire == nil, ((game.debugState["counts"] as? [String: Int])?["fireball"] ?? 0) > 0 { firstFire = i + 1 }
+      if firstShield == nil, ((game.debugState["counts"] as? [String: Int])?["shield"] ?? 0) > 0 { firstShield = i + 1 }
+    }
+    // her (25) log: the shield came about 0.42 s after the fireball when the palm stayed open
+    if sq.name == "fist then open", let f = firstFire, let sh = firstShield {
+      let gap = Double(sh - f) / 60
+      print(String(format: "fireball gestures: shield %.2f s after the fireball", gap))
+      if gap > 0.3 { aimProblems.append(String(format: "fireball gestures: the shield came %.2f s after the fireball (want 0.3 s or less)", gap)) }
     }
     let counts = (game.debugState["counts"] as? [String: Int]) ?? [:]
     var ok = true
@@ -795,6 +802,7 @@ func fireballLook() {
 }
 fireballLook()
 handInFrontTest()
+monsterTest()
 
 if !aimProblems.isEmpty { print("FAIL: aim"); aimProblems.forEach { print("  ", $0) } }
 
@@ -1004,4 +1012,51 @@ func handInFrontTest() {
       try? UIImage(cgImage: img).pngData()?.write(to: outDir.appendingPathComponent("hand-fireball.png"))
     }
   }
+}
+
+/// The practice monster (12-17): it shows up red enough on screen for the phone's own "can the eyes see it" check,
+/// stands still for a moment after it appears, then hops around its spot without coming closer than 1 m.
+func monsterTest() {
+  guard let device = device else { return }
+  let game = Game()
+  let cam = SCNNode(); cam.camera = SCNCamera(); cam.camera?.zNear = 0.01
+  cam.simdPosition = simd_float3(0, 1.4, 0)
+  cam.look(at: SCNVector3(0, 0.2, -1.4))
+  game.scene.rootNode.addChildNode(cam)
+  game.scene.background.contents = UIColor(white: 0.35, alpha: 1)
+  game.camera = cam.simdWorldTransform
+  game.update(dt: 1 / 60)
+  game.placeTarget(at: simd_float3(0, 0, -1.4))
+  let start = game.targetCenter
+  for _ in 0..<60 { clockT += 1.0 / 60; game.update(dt: 1 / 60) } // 1 s: still calm
+  let calm = simd_distance(game.targetCenter * simd_float3(1, 0, 1), start * simd_float3(1, 0, 1))
+  let r = SCNRenderer(device: device, options: nil)
+  r.scene = game.scene; r.pointOfView = cam
+  let img = r.snapshot(atTime: 0, with: CGSize(width: 480, height: 360), antialiasingMode: .multisampling4X)
+  try? img.pngData()?.write(to: outDir.appendingPathComponent("monster.png"))
+  var red = 0.0
+  if let cg = img.cgImage, let c = CGContext(data: nil, width: 64, height: 32, bitsPerComponent: 8, bytesPerRow: 256,
+                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+    c.draw(cg, in: CGRect(x: 0, y: 0, width: 64, height: 32))
+    let p = c.data!.assumingMemoryBound(to: UInt8.self)
+    var n = 0
+    for i in stride(from: 0, to: 64 * 32 * 4, by: 4) where p[i] > 150 && p[i + 1] < 120 && p[i + 2] < 100 { n += 1 }
+    red = Double(n) / Double(64 * 32)
+  }
+  var farthest: Float = 0, nearest: Float = 99, moved: Float = 0
+  var last = game.targetCenter
+  for _ in 0..<(60 * 8) {
+    clockT += 1.0 / 60; game.update(dt: 1 / 60)
+    let p = game.targetCenter
+    moved += simd_distance(p * simd_float3(1, 0, 1), last * simd_float3(1, 0, 1)); last = p
+    farthest = max(farthest, simd_distance(p * simd_float3(1, 0, 1), simd_float3(0, 0, -1.4)))
+    nearest = min(nearest, simd_length(simd_float2(p.x, p.z)))
+  }
+  print(String(format: "monster: red share %.1f%%, moved %.2f m in its first second, %.2f m in 8 s, at most %.2f m from its spot, nearest %.2f m",
+               red * 100, calm, moved, farthest, nearest))
+  if red < 0.01 { aimProblems.append(String(format: "monster: too little red on screen for the eyes check (%.1f%%)", red * 100)) }
+  if calm > 0.01 { aimProblems.append("monster: it moved before its calm moment was over") }
+  if moved < 0.5 { aimProblems.append(String(format: "monster: it hardly moved (%.2f m in 8 s)", moved)) }
+  if farthest > Game.monsterRoam + 0.05 { aimProblems.append(String(format: "monster: it wandered %.2f m from its spot", farthest)) }
+  if nearest < Game.minTargetDistance - 0.01 { aimProblems.append(String(format: "monster: it came %.2f m close", nearest)) }
 }

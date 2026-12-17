@@ -330,7 +330,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     if calibrate {
       game.say("放進眼鏡看：兩個紅十字要合成一個，格線要直", secs: 30)
     } else {
-      game.say("看看四周的地板或桌面，畫面穩定後練習靶會自己出現", secs: 6)
+      game.say("看看四周的地板或桌面，畫面穩定後小怪物會自己出現", secs: 6)
     }
     emit("ready")
     DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.emitLive() }
@@ -605,7 +605,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
       techError = "eyes show no 3D things"
       o["turnedOff"] = true
       applyLens()
-      game.say("眼鏡畫面看不到靶，這局先關掉鏡片修正", secs: 4)
+      game.say("眼鏡畫面看不到小怪物，這局先關掉鏡片修正", secs: 4)
     }
     recorder?.event("targetCheck", o)
   }
@@ -864,7 +864,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     }
     o["distance"] = Recorder.r2(game.targetDistance ?? 0)
     recorder?.event("target", o)
-    game.say("練習靶出現了", secs: 1.5)
+    game.say("小怪物出現了", secs: 1.5)
   }
 
   /// every refresh until the target is up: is the room tracked well and the head still? then place it

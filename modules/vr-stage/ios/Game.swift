@@ -44,7 +44,6 @@ final class Game {
   private let target = SCNNode()
   private let face = SCNNode()
   private let warnOrb: SCNNode
-  private var faceRings: [SCNMaterial] = []
   private(set) var targetPlaced = false
   private var targetAlive = true
   private var nextShot: Double = .infinity
@@ -202,42 +201,131 @@ final class Game {
 
   func say(_ text: String, secs: Double = 2) { msg = text; msgUntil = Game.now() + secs }
 
-  // ---------- practice target ----------
+  // ---------- practice monster (the old practice target, asked 12-17) ----------
+  /// A small round monster of our own: a coral red puff with a cream belly, two big eyes, two short pointed ears
+  /// and stubby feet. It hops around the spot where it appeared, always turned toward her, and throws a fireball
+  /// at her now and then as the target did. `face` is the middle of its body (what spells aim at).
+  private let turn = SCNNode() // turns to face her; holds the feet and the hopping body
+  private var bodyMats: [SCNMaterial] = []
+  static let monsterLight = 1 << 3
   private func buildTarget() {
-    let brown = UIColor(red: 0.54, green: 0.35, blue: 0.2, alpha: 1)
-    let base = SCNNode(geometry: SCNCylinder(radius: 0.1, height: 0.025))
-    base.geometry?.materials = [Game.flat(UIColor(red: 0.36, green: 0.23, blue: 0.13, alpha: 1))]
-    base.position = SCNVector3(0, 0.0125, 0)
-    let pole = SCNNode(geometry: SCNCylinder(radius: 0.012, height: 0.3))
-    pole.geometry?.materials = [Game.flat(brown)]
-    pole.position = SCNVector3(0, 0.15, 0)
-    target.addChildNode(base)
-    target.addChildNode(pole)
-
-    face.position = SCNVector3(0, 0.3, 0)
+    func mat(_ c: UIColor) -> SCNMaterial {
+      let m = SCNMaterial()
+      m.lightingModel = .lambert
+      m.diffuse.contents = c
+      return m
+    }
+    func part(_ g: SCNGeometry, _ m: SCNMaterial, at p: simd_float3, scale: simd_float3 = simd_float3(1, 1, 1), on parent: SCNNode) -> SCNNode {
+      g.materials = [m]
+      let n = SCNNode(geometry: g)
+      n.simdPosition = p
+      n.simdScale = scale
+      n.categoryBitMask |= Game.monsterLight
+      parent.addChildNode(n)
+      return n
+    }
+    let coral = mat(UIColor(red: 0.95, green: 0.3, blue: 0.22, alpha: 1))
+    let dark = mat(UIColor(red: 0.55, green: 0.12, blue: 0.1, alpha: 1))
+    let cream = mat(UIColor(red: 1, green: 0.9, blue: 0.76, alpha: 1))
+    let white = mat(UIColor(white: 0.98, alpha: 1))
+    let black = mat(UIColor(red: 0.08, green: 0.05, blue: 0.08, alpha: 1))
+    bodyMats = [coral, dark]
     let billboard = SCNBillboardConstraint()
     billboard.freeAxes = .Y
-    face.constraints = [billboard]
-    let red = UIColor(red: 0.85, green: 0.27, blue: 0.17, alpha: 1), cream = UIColor(red: 0.96, green: 0.94, blue: 0.9, alpha: 1)
-    for (i, (r, c)) in [(0.1, cream), (0.085, red), (0.065, cream), (0.035, red)].enumerated() {
-      let disc = SCNCylinder(radius: CGFloat(r), height: 0.004)
-      let m = Game.flat(c)
-      disc.materials = [m]
-      faceRings.append(m)
-      let n = SCNNode(geometry: disc)
-      n.eulerAngles.x = .pi / 2 // flat side toward you
-      n.position = SCNVector3(0, 0, Float(i) * 0.0015)
-      face.addChildNode(n)
+    turn.constraints = [billboard]
+    target.addChildNode(turn)
+    face.position = SCNVector3(0, 0.11, 0)
+    turn.addChildNode(face)
+    // body and belly
+    _ = part(SCNSphere(radius: 0.1), coral, at: .zero, scale: simd_float3(1, 0.92, 0.95), on: face)
+    _ = part(SCNSphere(radius: 0.068), cream, at: simd_float3(0, -0.025, 0.05), scale: simd_float3(1, 0.95, 0.55), on: face)
+    // eyes: white, a dark pupil looking at her, a small shine
+    for x in [-0.038, 0.038] as [Float] {
+      let eye = part(SCNSphere(radius: 0.027), white, at: simd_float3(x, 0.028, 0.078), on: face)
+      _ = part(SCNSphere(radius: 0.015), black, at: simd_float3(0, -0.002, 0.018), on: eye)
+      let shine = SCNSphere(radius: 0.005)
+      shine.materials = [Game.flat(.white)]
+      let sn = SCNNode(geometry: shine)
+      sn.simdPosition = simd_float3(0.006, 0.008, 0.03)
+      eye.addChildNode(sn)
     }
-    let halo = Game.glow(UIColor(red: 1, green: 0.7, blue: 0.28, alpha: 1), size: 0.26)
-    halo.position = SCNVector3(0, 0, -0.01)
-    face.addChildNode(halo)
-    warnOrb.position = SCNVector3(0, 0, 0.06)
+    // a small round mouth
+    _ = part(SCNSphere(radius: 0.016), black, at: simd_float3(0, -0.018, 0.094), scale: simd_float3(1, 0.45, 0.35), on: face)
+    // short pointed ears, leaning out
+    for (x, tilt) in [(-0.055, 0.45), (0.055, -0.45)] as [(Float, Float)] {
+      let ear = part(SCNCone(topRadius: 0, bottomRadius: 0.026, height: 0.065), dark, at: simd_float3(x, 0.09, -0.01), on: face)
+      ear.eulerAngles.z = tilt
+    }
+    // stubby feet on the floor (they do not hop with the body)
+    for x in [-0.045, 0.045] as [Float] {
+      _ = part(SCNSphere(radius: 0.03), dark, at: simd_float3(x, 0.014, 0.02), scale: simd_float3(1, 0.5, 1.3), on: turn)
+    }
+    // its own soft light, so it looks round (only the monster takes this light)
+    let amb = SCNLight(); amb.type = .ambient; amb.intensity = 550; amb.categoryBitMask = Game.monsterLight
+    let key = SCNLight(); key.type = .directional; key.intensity = 750; key.categoryBitMask = Game.monsterLight
+    let an = SCNNode(); an.light = amb
+    let kn = SCNNode(); kn.light = key; kn.eulerAngles = SCNVector3(-0.9, 0.5, 0)
+    target.addChildNode(an); target.addChildNode(kn)
+    warnOrb.position = SCNVector3(0, 0, 0.12)
     warnOrb.isHidden = true
     face.addChildNode(warnOrb)
-    target.addChildNode(face)
     target.isHidden = true
     scene.rootNode.addChildNode(target)
+  }
+
+  // how it moves: calm for a moment after it appears, then hops between spots around where it appeared
+  static let monsterSpeed: Float = 0.35, monsterRoam: Float = 0.7, monsterCalmSecs: Double = 2
+  private var home = simd_float3(0, 0, 0)
+  private var goal: simd_float3?
+  private var restUntil: Double = 0
+  private var hopPhase: Float = 0
+  private var flashUntil: Double = 0
+
+  private func pickGoal() -> simd_float3 {
+    for _ in 0..<8 {
+      let a = Float.random(in: 0..<(2 * .pi)), r = Float.random(in: 0.2...Game.monsterRoam)
+      let p = home + simd_float3(cos(a) * r, 0, sin(a) * r)
+      if simd_length(simd_float2(p.x - camPos.x, p.z - camPos.z)) >= Game.minTargetDistance { return p }
+    }
+    return home
+  }
+
+  private func moveMonster(_ dt: Float) {
+    guard targetPlaced, targetAlive else { return }
+    let t = Game.now()
+    var moving = false
+    if t >= restUntil && !charging {
+      if goal == nil { goal = pickGoal() }
+      if let g = goal {
+        let to = g - target.simdPosition
+        let d = simd_length(to)
+        let step = Game.monsterSpeed * dt * (t < flashUntil + 0.6 ? 2 : 1) // it scurries off when hit
+        if d <= step {
+          target.simdPosition = g
+          goal = nil
+          restUntil = t + Double.random(in: 0.5...1.6)
+        } else {
+          target.simdPosition += to / d * step
+          moving = true
+        }
+      }
+    }
+    if moving {
+      hopPhase += dt * 2 * .pi * 2.4
+      let h = abs(sin(hopPhase))
+      face.simdPosition = simd_float3(0, 0.11 + 0.045 * h, 0)
+      face.simdScale = simd_float3(1 + 0.06 * (1 - h), 1 - 0.1 * (1 - h), 1)
+    } else {
+      hopPhase = 0
+      let b = Float(sin(t * 3))
+      face.simdPosition = simd_float3(0, 0.11, 0)
+      face.simdScale = simd_float3(1 - 0.015 * b, 1 + 0.02 * b, 1) // breathing
+    }
+    if t < flashUntil {
+      bodyMats.forEach { $0.emission.contents = UIColor(white: 0.85, alpha: 1) }
+    } else if !charging {
+      bodyMats.forEach { $0.emission.contents = UIColor.black }
+    }
   }
 
   var targetCenter: simd_float3 { face.simdWorldPosition }
@@ -261,8 +349,9 @@ final class Game {
     targetAlive = true
     targetHp = Game.maxHp
     nextShot = Game.now() + 8
+    home = p; goal = nil; restUntil = Game.now() + Game.monsterCalmSecs
     burst(p + simd_float3(0, 0.05, 0), UIColor(red: 1, green: 0.7, blue: 0.28, alpha: 1), count: 200)
-    say("練習靶放好了。點一下螢幕可以換位置", secs: 3)
+    say("小怪物出現了！點一下螢幕可以換位置", secs: 3)
   }
 
   /// no surface found: float the target 2 m ahead, a bit below the eyes
@@ -275,17 +364,25 @@ final class Game {
     guard targetPlaced, targetAlive else { return }
     count("hit")
     targetHp = max(0, targetHp - dmg)
+    // it flashes and scurries off somewhere else (under a steady laser it blinks, not stays white)
+    if Game.now() >= flashUntil + 0.25 {
+      goal = pickGoal(); restUntil = 0
+      flashUntil = Game.now() + 0.12
+    }
     if targetHp <= 0 {
       targetAlive = false
       charging = false
       warnOrb.isHidden = true
       burst(targetCenter, UIColor(red: 1, green: 0.7, blue: 0.28, alpha: 1), count: 600)
-      hud.shout("打倒練習靶！", color: UIColor(red: 1, green: 0.83, blue: 0.42, alpha: 1), secs: 1.5)
+      hud.shout("打倒小怪物！", color: UIColor(red: 1, green: 0.83, blue: 0.42, alpha: 1), secs: 1.5)
       target.isHidden = true
       DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
         guard let self = self, self.targetPlaced else { return }
         self.targetHp = Game.maxHp
         self.targetAlive = true
+        self.target.simdPosition = self.home
+        self.goal = nil
+        self.restUntil = Game.now() + Game.monsterCalmSecs
         self.target.isHidden = false
         self.nextShot = Game.now() + 8
       }
@@ -297,20 +394,20 @@ final class Game {
     let left = nextShot - Game.now()
     if left < 2 && !charging {
       charging = true
-      hud.shout("練習靶要攻擊了！張開手掌開盾", color: UIColor(red: 1, green: 0.48, blue: 0.42, alpha: 1), secs: 1.6)
-      say("練習靶在蓄力，快開盾", secs: 2)
+      hud.shout("小怪物要攻擊了！張開手掌開盾", color: UIColor(red: 1, green: 0.48, blue: 0.42, alpha: 1), secs: 1.6)
+      say("小怪物在蓄力，快開盾", secs: 2)
     }
     if charging {
       warnOrb.isHidden = false
       let remain: Double = max(0.0, left) / 2.0
       let k = Float(0.4 + 2.2 * (1.0 - remain))
       warnOrb.scale = SCNVector3(k, k, k)
-      faceRings[1].diffuse.contents = sin(Game.now() * 20) > 0 ? UIColor.red : UIColor(red: 0.85, green: 0.27, blue: 0.17, alpha: 1)
+      bodyMats.forEach { $0.emission.contents = sin(Game.now() * 20) > 0 ? UIColor(red: 0.6, green: 0.05, blue: 0, alpha: 1) : UIColor.black }
     }
     if left <= 0 {
       charging = false
       warnOrb.isHidden = true
-      faceRings[1].diffuse.contents = UIColor(red: 0.85, green: 0.27, blue: 0.17, alpha: 1)
+      bodyMats.forEach { $0.emission.contents = UIColor.black }
       nextShot = Game.now() + 10 + Double.random(in: 0...4)
       incomingFireball(from: targetCenter)
     }
@@ -348,7 +445,7 @@ final class Game {
       if self.targetPlaced && self.targetAlive && simd_distance(node.simdPosition, self.targetCenter) < 0.25 {
         self.burst(node.simdPosition, color)
         self.hitTarget(Game.fireDamage)
-        self.say("打中練習靶 −\(Int(Game.fireDamage))")
+        self.say("打中小怪物 −\(Int(Game.fireDamage))")
         return false
       }
       if gone > 8 { self.burst(node.simdPosition, color, count: 80); return false }
@@ -632,7 +729,7 @@ final class Game {
       if let d = hitD {
         hitTarget(dmg)
         burst(beamFrom + beamDir * d, UIColor(red: 1, green: 0.23, blue: 0.36, alpha: 1), count: 60)
-        say("雷射打中練習靶 −\(Int(dmg))", secs: 0.6)
+        say("雷射打中小怪物 −\(Int(dmg))", secs: 0.6)
       }
     }
   }
@@ -664,7 +761,9 @@ final class Game {
   /// (her 0.1.0 (22) log: fist then open, the shield never came while the hand stayed open)
   private var palmUsed = false
   private var palmUsedAt: Double = -10
-  static let shieldAfterFire: Double = 0.35
+  /// 0.35 s in (24)/(25) made the shield come about 0.42 s after the palm opened (her (25) log); since (25) the
+  /// fireball needs a fist held 0.4 s, so a short wait no longer mixes the two up
+  static let shieldAfterFire: Double = 0.22
   /// where the main hand was over the last moments, for throws
   private var trail: [(t: Double, at: simd_float3, size: CGFloat)] = []
   /// how the last fireball was cast: "open" or "throw", for the log
@@ -832,6 +931,7 @@ final class Game {
     rig.simdTransform = camera
     if mp < Game.maxMp && !beamOn { mp = min(Game.maxMp, mp + Game.mpPerSec * dt) }
     updateTarget()
+    moveMonster(dt)
     updateBeam(dt)
     var keep: [(SCNNode, (Float) -> Bool)] = []
     for e in effects {
@@ -845,13 +945,13 @@ final class Game {
   private func drawHud() {
     let t = Game.now()
     var bars = "我 \(Int(hp.rounded()))　魔力 \(Int(mp))"
-    if targetPlaced { bars += "　練習靶 \(targetAlive ? Int(targetHp.rounded()) : 0)" }
+    if targetPlaced { bars += "　小怪物 \(targetAlive ? Int(targetHp.rounded()) : 0)" }
     if t < shieldUntil { bars = "🛡 " + bars }
     let line: String
     let color: UIColor
     if t < msgUntil { line = msg; color = UIColor(red: 1, green: 0.83, blue: 0.42, alpha: 1) }
     else if beamOn { line = "雷射中　手放下就停（每秒 −\(Int(Game.laserMpPerSec)) 魔力）"; color = UIColor(red: 1, green: 0.56, blue: 0.64, alpha: 1) }
-    else if !targetPlaced { line = "看看四周的地板或桌面，畫面穩定後練習靶會自己出現"; color = UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1) }
+    else if !targetPlaced { line = "看看四周的地板或桌面，畫面穩定後小怪物會自己出現"; color = UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1) }
     else { line = "食指指著＝雷射　握拳再張開或丟出去＝火球　張開手掌＝護盾"; color = UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1) }
     hud.set(bars: bars, line: line, lineColor: color, stats: statsText)
   }
