@@ -29,6 +29,9 @@ jobs:
   # 只有 App 本身或這個打包流程改了才打包（只改測試工具就只跑檢查），省 Mac 的編譯時間
   changes:
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
     outputs:
       app: ${{ steps.diff.outputs.app }}
     steps:
@@ -36,8 +39,19 @@ jobs:
         with:
           fetch-depth: 0
       - id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          before="${{ github.event.before }}"
+          # compare with the last commit that was actually sent to TestFlight, not just the push before:
+          # a push that only fixed a test after a failed Mac test used to skip the build of the app changes before it
+          before=""
+          for id in $(gh api "repos/${{ github.repository }}/actions/workflows/testflight.yml/runs?status=completed&per_page=30" --jq '.workflow_runs[].id' || true); do
+            if gh api "repos/${{ github.repository }}/actions/runs/$id/jobs" --jq '.jobs[] | select(.name == "testflight" and .conclusion == "success") | .name' | grep -q testflight; then
+              before=$(gh api "repos/${{ github.repository }}/actions/runs/$id" --jq '.head_sha'); break
+            fi
+          done
+          [ -n "$before" ] || before="${{ github.event.before }}"
+          echo "comparing with $before"
           if [ "${{ github.event_name }}" != "push" ] || ! git cat-file -e "$before^{commit}" 2>/dev/null; then
             echo "app=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
