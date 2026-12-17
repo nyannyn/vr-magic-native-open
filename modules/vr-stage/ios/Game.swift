@@ -732,6 +732,7 @@ final class Game {
   private func scorch(at p: simd_float3, normal n: simd_float3, way: String, dist: Float) {
     marksShown += 1
     let kind = n.y > 0.6 ? "floor" : n.y < -0.6 ? "ceiling" : "wall"
+    say(kind == "floor" ? "火球砸到地上" : kind == "ceiling" ? "火球砸到天花板" : "火球砸到牆上", secs: 1.2)
     onImpact?(["surface": kind, "way": way, "dist": Recorder.r2(dist), "at": [Recorder.r2(p.x), Recorder.r2(p.y), Recorder.r2(p.z)]])
     let art = ImpactArt.art
     let node = SCNNode()
