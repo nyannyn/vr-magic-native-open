@@ -330,7 +330,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     if calibrate {
       game.say("放進眼鏡看：兩個紅十字要合成一個，格線要直", secs: 30)
     } else {
-      game.say("看看四周的地板或桌面，畫面穩定後小怪物會自己出現", secs: 6)
+      game.say("看看四周的地板或桌面，畫面穩定後雞排怪會自己出現", secs: 6)
     }
     emit("ready")
     DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.emitLive() }
@@ -584,7 +584,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   }
 
   /// Once a play, when the target is in view: does the left eye as drawn on the screen show the target?
-  /// The target's red rings are counted in the eye's own picture and in a plain drawing of the same view.
+  /// The monster's golden brown is counted in the eye's own picture and in a plain drawing of the same view.
   /// 0.1.0 (13) drew the camera picture and the text but no 3D things in the eyes; if that happens again the
   /// lens pass is turned off for this play and a targetCheck event says so.
   private func checkTargetShows(_ t: CFTimeInterval) {
@@ -605,12 +605,12 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
       techError = "eyes show no 3D things"
       o["turnedOff"] = true
       applyLens()
-      game.say("眼鏡畫面看不到小怪物，這局先關掉鏡片修正", secs: 4)
+      game.say("眼鏡畫面看不到雞排怪，這局先關掉鏡片修正", secs: 4)
     }
     recorder?.event("targetCheck", o)
   }
 
-  /// share of a 64 x 32 copy of the picture that has the target rings' red
+  /// share of a 64 x 32 copy of the picture that has the cutlet monster's golden brown (the name is from the old red target)
   static func targetRed(_ img: UIImage) -> Double {
     guard let cg = img.cgImage else { return 0 }
     let w = 64, h = 32
@@ -621,7 +621,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
         .draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
     }
     var n = 0
-    for i in stride(from: 0, to: px.count, by: 4) where px[i] > 150 && px[i + 1] < 120 && px[i + 2] < 100 { n += 1 }
+    for i in stride(from: 0, to: px.count, by: 4) where CutletArt.isGold(px[i], px[i + 1], px[i + 2]) { n += 1 }
     return Double(n) / Double(w * h)
   }
 
@@ -864,7 +864,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     }
     o["distance"] = Recorder.r2(game.targetDistance ?? 0)
     recorder?.event("target", o)
-    game.say("小怪物出現了", secs: 1.5)
+    game.say("雞排怪出現了", secs: 1.5)
   }
 
   /// every refresh until the target is up: is the room tracked well and the head still? then place it

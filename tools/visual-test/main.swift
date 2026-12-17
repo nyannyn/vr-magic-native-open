@@ -1040,7 +1040,7 @@ func monsterTest() {
     c.draw(cg, in: CGRect(x: 0, y: 0, width: 64, height: 32))
     let p = c.data!.assumingMemoryBound(to: UInt8.self)
     var n = 0
-    for i in stride(from: 0, to: 64 * 32 * 4, by: 4) where p[i] > 150 && p[i + 1] < 120 && p[i + 2] < 100 { n += 1 }
+    for i in stride(from: 0, to: 64 * 32 * 4, by: 4) where CutletArt.isGold(p[i], p[i + 1], p[i + 2]) { n += 1 }
     red = Double(n) / Double(64 * 32)
   }
   // a close look, for people to see what it looks like
@@ -1070,4 +1070,21 @@ func monsterTest() {
   if moved < 0.5 { aimProblems.append(String(format: "monster: it hardly moved (%.2f m in 8 s)", moved)) }
   if farthest > Game.monsterRoam + 0.05 { aimProblems.append(String(format: "monster: it wandered %.2f m from its spot", farthest)) }
   if nearest < Game.minTargetDistance - 0.01 { aimProblems.append(String(format: "monster: it came %.2f m close", nearest)) }
+  if !game.monsterBagged { aimProblems.append("monster: it should start in its paper bag") }
+  // knock the bag off, then look at it again without the bag
+  game.knockBagOff()
+  for _ in 0..<60 { clockT += 1.0 / 60; game.update(dt: 1 / 60) }
+  if game.monsterBagged { aimProblems.append("monster: the bag did not come off") }
+  let near2 = SCNNode(); near2.camera = SCNCamera(); near2.camera?.zNear = 0.01
+  near2.simdPosition = game.targetCenter + simd_float3(0, 0.05, 0.45) - simd_float3(0, 0, 0)
+  near2.look(at: SCNVector3(game.targetCenter))
+  game.scene.rootNode.addChildNode(near2)
+  // the camera looks from +z; the monster turns toward the scene's main camera, so put that camera here too
+  game.camera = near2.simdWorldTransform
+  game.update(dt: 1 / 600)
+  r.pointOfView = near2
+  try? r.snapshot(atTime: 0, with: CGSize(width: 400, height: 400), antialiasingMode: .multisampling4X).pngData()?
+    .write(to: outDir.appendingPathComponent("monster-nobag-close.png"))
+  near2.removeFromParentNode()
+  print("monster: bag knocked off, bagged now \(game.monsterBagged)")
 }

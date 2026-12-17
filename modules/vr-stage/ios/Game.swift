@@ -201,15 +201,21 @@ final class Game {
 
   func say(_ text: String, secs: Double = 2) { msg = text; msgUntil = Game.now() + secs }
 
-  // ---------- practice monster (the old practice target, asked 12-17) ----------
-  /// A small round monster of our own: a coral red puff with a cream belly, two big eyes, two short pointed ears
-  /// and stubby feet. It hops around the spot where it appeared, always turned toward her, and throws a fireball
-  /// at her now and then as the target did. `face` is the middle of its body (what spells aim at).
-  private let turn = SCNNode() // turns to face her; holds the feet and the hopping body
+  // ---------- practice monster: the fried chicken cutlet (asked 12-17) ----------
+  /// A big golden fried chicken cutlet of our own design, with two big eyes, a small mouth and thin black arms and
+  /// legs, arms raised. It first comes in a plain white paper bag (lower half inside); once half its strength is
+  /// gone the bag is knocked off and it runs about faster without it. It hops around the spot where it appeared,
+  /// always turned toward her, and throws a fireball at her now and then. `face` is the middle of its body (what
+  /// spells aim at).
+  private let turn = SCNNode() // turns to face her; holds the hopping body
+  private let bag = SCNNode()
+  private var arms: [SCNNode] = []
   private var bodyMats: [SCNMaterial] = []
+  private(set) var monsterBagged = true
   static let monsterLight = 1 << 3
+  static let bodyY: Float = 0.2 // height of the body's middle above the floor
   private func buildTarget() {
-    func mat(_ c: UIColor) -> SCNMaterial {
+    func mat(_ c: Any) -> SCNMaterial {
       let m = SCNMaterial()
       m.lightingModel = .lambert
       m.diffuse.contents = c
@@ -224,50 +230,73 @@ final class Game {
       parent.addChildNode(n)
       return n
     }
-    let coral = mat(UIColor(red: 0.95, green: 0.3, blue: 0.22, alpha: 1))
-    let dark = mat(UIColor(red: 0.55, green: 0.12, blue: 0.1, alpha: 1))
-    let cream = mat(UIColor(red: 1, green: 0.9, blue: 0.76, alpha: 1))
+    let black = mat(UIColor(red: 0.07, green: 0.05, blue: 0.05, alpha: 1))
+    // a thin black stick between two points
+    func stick(_ a: simd_float3, _ b: simd_float3, on parent: SCNNode) {
+      let d = b - a, len = simd_length(d)
+      let n = part(SCNCylinder(radius: 0.0055, height: CGFloat(len)), black, at: (a + b) / 2, on: parent)
+      n.simdOrientation = simd_quatf(from: simd_float3(0, 1, 0), to: d / len)
+    }
+    let art = CutletArt.art
+    let front = mat(art.front), back = mat(art.back), paper = mat(art.bag)
+    // flat pictures with see-through edges: drawn back to front by order, without writing depth (so a clear corner
+    // never hides the piece behind it); the eyes, arms and legs still write depth, so the pictures stay behind them
+    for m in [front, back, paper] { m.diffuse.intensity = 0.85; m.isDoubleSided = false; m.writesToDepthBuffer = false }
     let white = mat(UIColor(white: 0.98, alpha: 1))
-    let black = mat(UIColor(red: 0.08, green: 0.05, blue: 0.08, alpha: 1))
-    bodyMats = [coral, dark]
+    bodyMats = [front, back, paper]
     let billboard = SCNBillboardConstraint()
     billboard.freeAxes = .Y
     turn.constraints = [billboard]
     target.addChildNode(turn)
-    face.position = SCNVector3(0, 0.11, 0)
+    face.position = SCNVector3(0, Game.bodyY, 0)
     turn.addChildNode(face)
-    // body and belly
-    _ = part(SCNSphere(radius: 0.1), coral, at: .zero, scale: simd_float3(1, 0.92, 0.95), on: face)
-    _ = part(SCNSphere(radius: 0.068), cream, at: simd_float3(0, -0.025, 0.05), scale: simd_float3(1, 0.95, 0.55), on: face)
-    // eyes: white, a dark pupil looking at her, a small shine
-    for x in [-0.038, 0.038] as [Float] {
-      let eye = part(SCNSphere(radius: 0.027), white, at: simd_float3(x, 0.028, 0.078), on: face)
-      _ = part(SCNSphere(radius: 0.015), black, at: simd_float3(0, -0.002, 0.018), on: eye)
-      let shine = SCNSphere(radius: 0.005)
+    // the cutlet: a flat golden piece, with a darker back a touch larger behind it so the edge looks thick
+    let w: CGFloat = 0.27, h = w * CutletArt.size.height / CutletArt.size.width
+    let backNode = part(SCNPlane(width: w * 1.03, height: h * 1.03), back, at: simd_float3(0, -0.002, -0.006), on: face)
+    backNode.eulerAngles.y = .pi
+    // a second copy of the darker piece facing forward, just behind the front one, as the crisp side edge
+    part(SCNPlane(width: w * 1.035, height: h * 1.035), back, at: simd_float3(0, -0.003, 0.0), on: face).renderingOrder = 1
+    part(SCNPlane(width: w, height: h), front, at: simd_float3(0, 0, 0.006), on: face).renderingOrder = 2
+    // eyes: big and white, with black pupils looking at her and a small shine
+    for x in [-0.046, 0.046] as [Float] {
+      let eye = part(SCNSphere(radius: 0.031), white, at: simd_float3(x, 0.048, 0.022), scale: simd_float3(1, 1.08, 0.6), on: face)
+      _ = part(SCNSphere(radius: 0.016), black, at: simd_float3(x > 0 ? -0.004 : 0.004, -0.004, 0.026), scale: simd_float3(1, 1, 0.6), on: eye)
+      let shine = SCNSphere(radius: 0.0055)
       shine.materials = [Game.flat(.white)]
       let sn = SCNNode(geometry: shine)
-      sn.simdPosition = simd_float3(0.006, 0.008, 0.03)
+      sn.simdPosition = simd_float3(0.007, 0.01, 0.033)
       eye.addChildNode(sn)
     }
-    // a small round mouth
-    _ = part(SCNSphere(radius: 0.016), black, at: simd_float3(0, -0.018, 0.094), scale: simd_float3(1, 0.45, 0.35), on: face)
-    // short pointed ears, leaning out
-    for (x, tilt) in [(-0.055, 0.45), (0.055, -0.45)] as [(Float, Float)] {
-      // soft round-tipped ears in the body's colour (dark pointed ones looked like little horns)
-      let ear = part(SCNCone(topRadius: 0.008, bottomRadius: 0.028, height: 0.06), coral, at: simd_float3(x, 0.088, -0.01), on: face)
-      _ = part(SCNSphere(radius: 0.008), coral, at: simd_float3(0, 0.03, 0), on: ear)
-      ear.eulerAngles.z = tilt
+    // a small open mouth
+    _ = part(SCNSphere(radius: 0.012), black, at: simd_float3(0, 0.022, 0.02), scale: simd_float3(1.2, 0.7, 0.3), on: face)
+    // thin black arms raised out to the sides, each with a small round hand (they wave while it hops)
+    for s in [-1, 1] as [Float] {
+      let arm = SCNNode()
+      arm.simdPosition = simd_float3(s * 0.118, 0.0, 0.004)
+      face.addChildNode(arm)
+      let elbow = simd_float3(s * 0.06, 0.035, 0), hand = simd_float3(s * 0.085, 0.1, 0)
+      stick(.zero, elbow, on: arm)
+      stick(elbow, hand, on: arm)
+      _ = part(SCNSphere(radius: 0.012), black, at: hand, on: arm)
+      arms.append(arm)
     }
-    // stubby feet on the floor (they do not hop with the body)
-    for x in [-0.045, 0.045] as [Float] {
-      _ = part(SCNSphere(radius: 0.03), dark, at: simd_float3(x, 0.014, 0.02), scale: simd_float3(1, 0.5, 1.3), on: turn)
+    // thin black legs down to the floor, with small flat feet
+    for s in [-1, 1] as [Float] {
+      let hip = simd_float3(s * 0.045, -Float(h) / 2 + 0.01, 0), foot = simd_float3(s * 0.055, -Game.bodyY + 0.012, 0.01)
+      stick(hip, foot, on: face)
+      _ = part(SCNSphere(radius: 0.017), black, at: foot + simd_float3(s * 0.008, 0, 0.012), scale: simd_float3(1.1, 0.45, 1.5), on: face)
     }
+    // the paper bag over the lower half, a little wider than the cutlet
+    bag.simdPosition = simd_float3(0, -0.075, 0.016)
+    face.addChildNode(bag)
+    let bw: CGFloat = 0.3, bh = bw * CutletArt.bagSize.height / CutletArt.bagSize.width
+    part(SCNPlane(width: bw, height: bh), paper, at: .zero, on: bag).renderingOrder = 3
     // its own soft light, so it looks round (only the monster takes this light)
-    let amb = SCNLight(); amb.type = .ambient; amb.intensity = 550; amb.categoryBitMask = Game.monsterLight
-    let key = SCNLight(); key.type = .directional; key.intensity = 750; key.categoryBitMask = Game.monsterLight
+    let amb = SCNLight(); amb.type = .ambient; amb.intensity = 600; amb.categoryBitMask = Game.monsterLight
+    let key = SCNLight(); key.type = .directional; key.intensity = 600; key.categoryBitMask = Game.monsterLight
     let an = SCNNode(); an.light = amb
-    let kn = SCNNode(); kn.light = key; kn.eulerAngles = SCNVector3(-0.9, 0.5, 0)
-    target.addChildNode(an); target.addChildNode(kn)
+    let kn = SCNNode(); kn.light = key; kn.eulerAngles = SCNVector3(-0.5, 0, 0)
+    target.addChildNode(an); turn.addChildNode(kn)
     warnOrb.position = SCNVector3(0, 0, 0.12)
     warnOrb.isHidden = true
     face.addChildNode(warnOrb)
@@ -275,8 +304,45 @@ final class Game {
     scene.rootNode.addChildNode(target)
   }
 
+  /// put the bag back on (a new monster, or after it was knocked out)
+  private func bagOn() {
+    monsterBagged = true
+    bag.isHidden = false
+  }
+
+  /// half its strength gone: the bag flies off, and it runs about faster without it
+  func knockBagOff() {
+    guard monsterBagged else { return }
+    monsterBagged = false
+    count("bagOff")
+    let fly = bag.clone()
+    fly.simdTransform = bag.simdWorldTransform
+    bag.isHidden = true
+    let away = simd_normalize(simd_float3(target.simdWorldPosition.x - camPos.x, 0, target.simdWorldPosition.z - camPos.z) + simd_float3(0, 0, -0.0001))
+    let side: Float = Bool.random() ? 1 : -1
+    var age: Float = 0
+    // its own copy of the paper, so fading it does not fade the bag the monster wears next time
+    fly.enumerateHierarchy { n, _ in
+      guard let g = n.geometry?.copy() as? SCNGeometry else { return }
+      g.materials = g.materials.compactMap { $0.copy() as? SCNMaterial }
+      g.materials.forEach { $0.emission.contents = UIColor.black }
+      n.geometry = g
+    }
+    addEffect(fly) { dt in
+      age += dt
+      fly.simdPosition += (away * 0.5 + simd_float3(side * 0.25, 1.4 - age * 2.5, 0)) * dt
+      fly.simdLocalRotate(by: simd_quatf(angle: 6 * dt * side, axis: simd_float3(0, 0, 1)))
+      let k = max(0, 1 - age / 0.9)
+      fly.enumerateHierarchy { n, _ in n.geometry?.materials.forEach { $0.transparency = CGFloat(k) } }
+      return age < 0.9
+    }
+    burst(bag.simdWorldPosition, UIColor(white: 1, alpha: 1), count: 160, mine: false)
+    hud.shout("紙袋被打飛了！雞排怪變快了", color: UIColor(red: 1, green: 0.85, blue: 0.5, alpha: 1), secs: 1.5)
+    say("紙袋被打飛了！", secs: 1.5)
+  }
+
   // how it moves: calm for a moment after it appears, then hops between spots around where it appeared
-  static let monsterSpeed: Float = 0.35, monsterRoam: Float = 0.7, monsterCalmSecs: Double = 2
+  static let monsterSpeed: Float = 0.35, monsterFastSpeed: Float = 0.5, monsterRoam: Float = 0.7, monsterCalmSecs: Double = 2
   private var home = simd_float3(0, 0, 0)
   private var goal: simd_float3?
   private var restUntil: Double = 0
@@ -301,11 +367,12 @@ final class Game {
       if let g = goal {
         let to = g - target.simdPosition
         let d = simd_length(to)
-        let step = Game.monsterSpeed * dt * (t < flashUntil + 0.6 ? 2 : 1) // it scurries off when hit
+        let speed = monsterBagged ? Game.monsterSpeed : Game.monsterFastSpeed
+        let step = speed * dt * (t < flashUntil + 0.6 ? 2 : 1) // it scurries off when hit
         if d <= step {
           target.simdPosition = g
           goal = nil
-          restUntil = t + Double.random(in: 0.5...1.6)
+          restUntil = t + Double.random(in: monsterBagged ? 0.5...1.6 : 0.3...1.0)
         } else {
           target.simdPosition += to / d * step
           moving = true
@@ -315,16 +382,18 @@ final class Game {
     if moving {
       hopPhase += dt * 2 * .pi * 2.4
       let h = abs(sin(hopPhase))
-      face.simdPosition = simd_float3(0, 0.11 + 0.045 * h, 0)
-      face.simdScale = simd_float3(1 + 0.06 * (1 - h), 1 - 0.1 * (1 - h), 1)
+      face.simdPosition = simd_float3(0, Game.bodyY + 0.045 * h, 0)
+      face.simdScale = simd_float3(1 + 0.04 * (1 - h), 1 - 0.06 * (1 - h), 1)
+      for (i, a) in arms.enumerated() { let sgn: Float = i == 0 ? 1 : -1; a.simdOrientation = simd_quatf(angle: sgn * 0.35 * sin(hopPhase * 2), axis: simd_float3(0, 0, 1)) }
     } else {
       hopPhase = 0
       let b = Float(sin(t * 3))
-      face.simdPosition = simd_float3(0, 0.11, 0)
-      face.simdScale = simd_float3(1 - 0.015 * b, 1 + 0.02 * b, 1) // breathing
+      face.simdPosition = simd_float3(0, Game.bodyY, 0)
+      face.simdScale = simd_float3(1 - 0.012 * b, 1 + 0.015 * b, 1) // breathing
+      for (i, a) in arms.enumerated() { let sgn: Float = i == 0 ? 1 : -1; a.simdOrientation = simd_quatf(angle: sgn * 0.12 * b, axis: simd_float3(0, 0, 1)) }
     }
     if t < flashUntil {
-      bodyMats.forEach { $0.emission.contents = UIColor(white: 0.85, alpha: 1) }
+      bodyMats.forEach { $0.emission.contents = UIColor(white: 0.75, alpha: 1) }
     } else if !charging {
       bodyMats.forEach { $0.emission.contents = UIColor.black }
     }
@@ -352,8 +421,9 @@ final class Game {
     targetHp = Game.maxHp
     nextShot = Game.now() + 8
     home = p; goal = nil; restUntil = Game.now() + Game.monsterCalmSecs
+    bagOn()
     burst(p + simd_float3(0, 0.05, 0), UIColor(red: 1, green: 0.7, blue: 0.28, alpha: 1), count: 200)
-    say("小怪物出現了！點一下螢幕可以換位置", secs: 3)
+    say("雞排怪出現了！點一下螢幕可以換位置", secs: 3)
   }
 
   /// no surface found: float the target 2 m ahead, a bit below the eyes
@@ -371,12 +441,13 @@ final class Game {
       goal = pickGoal(); restUntil = 0
       flashUntil = Game.now() + 0.12
     }
+    if targetHp > 0 && monsterBagged && targetHp <= Game.maxHp / 2 { knockBagOff() }
     if targetHp <= 0 {
       targetAlive = false
       charging = false
       warnOrb.isHidden = true
       burst(targetCenter, UIColor(red: 1, green: 0.7, blue: 0.28, alpha: 1), count: 600)
-      hud.shout("打倒小怪物！", color: UIColor(red: 1, green: 0.83, blue: 0.42, alpha: 1), secs: 1.5)
+      hud.shout("打倒雞排怪！", color: UIColor(red: 1, green: 0.83, blue: 0.42, alpha: 1), secs: 1.5)
       target.isHidden = true
       DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
         guard let self = self, self.targetPlaced else { return }
@@ -385,6 +456,7 @@ final class Game {
         self.target.simdPosition = self.home
         self.goal = nil
         self.restUntil = Game.now() + Game.monsterCalmSecs
+        self.bagOn()
         self.target.isHidden = false
         self.nextShot = Game.now() + 8
       }
@@ -396,8 +468,8 @@ final class Game {
     let left = nextShot - Game.now()
     if left < 2 && !charging {
       charging = true
-      hud.shout("小怪物要攻擊了！張開手掌開盾", color: UIColor(red: 1, green: 0.48, blue: 0.42, alpha: 1), secs: 1.6)
-      say("小怪物在蓄力，快開盾", secs: 2)
+      hud.shout("雞排怪要攻擊了！張開手掌開盾", color: UIColor(red: 1, green: 0.48, blue: 0.42, alpha: 1), secs: 1.6)
+      say("雞排怪在蓄力，快開盾", secs: 2)
     }
     if charging {
       warnOrb.isHidden = false
@@ -447,7 +519,7 @@ final class Game {
       if self.targetPlaced && self.targetAlive && simd_distance(node.simdPosition, self.targetCenter) < 0.25 {
         self.burst(node.simdPosition, color)
         self.hitTarget(Game.fireDamage)
-        self.say("打中小怪物 −\(Int(Game.fireDamage))")
+        self.say("打中雞排怪 −\(Int(Game.fireDamage))")
         return false
       }
       if gone > 8 { self.burst(node.simdPosition, color, count: 80); return false }
@@ -731,7 +803,7 @@ final class Game {
       if let d = hitD {
         hitTarget(dmg)
         burst(beamFrom + beamDir * d, UIColor(red: 1, green: 0.23, blue: 0.36, alpha: 1), count: 60)
-        say("雷射打中小怪物 −\(Int(dmg))", secs: 0.6)
+        say("雷射打中雞排怪 −\(Int(dmg))", secs: 0.6)
       }
     }
   }
@@ -947,13 +1019,13 @@ final class Game {
   private func drawHud() {
     let t = Game.now()
     var bars = "我 \(Int(hp.rounded()))　魔力 \(Int(mp))"
-    if targetPlaced { bars += "　小怪物 \(targetAlive ? Int(targetHp.rounded()) : 0)" }
+    if targetPlaced { bars += "　雞排怪 \(targetAlive ? Int(targetHp.rounded()) : 0)" }
     if t < shieldUntil { bars = "🛡 " + bars }
     let line: String
     let color: UIColor
     if t < msgUntil { line = msg; color = UIColor(red: 1, green: 0.83, blue: 0.42, alpha: 1) }
     else if beamOn { line = "雷射中　手放下就停（每秒 −\(Int(Game.laserMpPerSec)) 魔力）"; color = UIColor(red: 1, green: 0.56, blue: 0.64, alpha: 1) }
-    else if !targetPlaced { line = "看看四周的地板或桌面，畫面穩定後小怪物會自己出現"; color = UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1) }
+    else if !targetPlaced { line = "看看四周的地板或桌面，畫面穩定後雞排怪會自己出現"; color = UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1) }
     else { line = "食指指著＝雷射　握拳再張開或丟出去＝火球　張開手掌＝護盾"; color = UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1) }
     hud.set(bars: bars, line: line, lineColor: color, stats: statsText)
   }
