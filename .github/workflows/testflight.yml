@@ -62,10 +62,14 @@ jobs:
           echo "changed app files:"; echo "$app"
           if [ -n "$app" ]; then echo "app=true" >> "$GITHUB_OUTPUT"; else echo "app=false" >> "$GITHUB_OUTPUT"; fi
 
-  # 先在 GitHub 的 Mac 上檢查 Swift 有沒有寫錯（約 2 分鐘），錯了就不浪費 EAS 的編譯次數
-  swift-check:
+  # Swift 型別檢查和 Mac 畫面測試放在同一台 Mac 上跑（約 2 分鐘）：Mac 每開一台都要另外算錢、
+  # 而且不足一分鐘也算一分鐘，合在一起每次推送省一台。錯了就不打包。
+  # 這兩件事要用 iOS SDK 和 Metal，只有 Mac 有，所以不能搬到便宜的 Linux。
+  checks:
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       # -emit-sil also runs the checks that come after type checking (closures that escape, etc.)
@@ -96,15 +100,8 @@ jobs:
             -Xfrontend -warn-long-expression-type-checking=150 \
             $(ls *.swift | grep -v -e VrStageView -e VrStageModule) "$RUNNER_TEMP/chk/ExpoStub.swift" "$RUNNER_TEMP/chk/VrStageView.swift"
 
-  # 不用手機也能看結果：在 GitHub 的 Mac 上用手勢照片跑真正的遊戲程式（要真的打中靶才算過），存左右眼畫面和報告，
-  # 推到 ci-shots 分支給 Claude 看。測不到真相機、ARKit 平面和戴眼鏡的感覺。沒過就不打包。
-  visual-test:
-    runs-on: macos-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
+      # 不用手機也能看結果：用手勢照片跑真正的遊戲程式（要真的打中靶才算過），存左右眼畫面和報告，
+      # 推到 ci-shots 分支給 Claude 看。測不到真相機、ARKit 平面和戴眼鏡的感覺。
       - name: Get hand photos
         run: |
           mkdir -p "$RUNNER_TEMP/fx"
@@ -113,6 +110,7 @@ jobs:
           done
           ls -la "$RUNNER_TEMP/fx"
       - name: Build the Mac test (Mac Catalyst, same Swift files as the app)
+        id: build_test
         run: |
           SDK=$(xcrun --sdk macosx --show-sdk-path)
           cd modules/vr-stage/ios
@@ -128,7 +126,7 @@ jobs:
           "$RUNNER_TEMP/visual-test" "$RUNNER_TEMP/fx" "$RUNNER_TEMP/shots" 2>&1 | tee "$RUNNER_TEMP/shots/run.log"
           test ${PIPESTATUS[0]} -eq 0
       - name: Publish pictures to the ci-shots branch
-        if: always()
+        if: ${{ always() && steps.build_test.outcome != 'skipped' }}
         run: |
           mkdir -p "$RUNNER_TEMP/shots"
           cd "$RUNNER_TEMP/shots"
@@ -140,7 +138,7 @@ jobs:
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-shots
 
   testflight:
-    needs: [swift-check, visual-test, changes]
+    needs: [checks, changes]
     if: ${{ needs.changes.outputs.app == 'true' }}
     # built on GitHub's own Mac instead of Expo's build servers (Expo's free builds for the month are used up)
     runs-on: macos-latest
@@ -194,7 +192,10 @@ jobs:
 
       - name: Upload to TestFlight
         if: ${{ github.event_name == 'push' || inputs.lane == 'beta' }}
-        run: eas submit --platform ios --profile production --non-interactive --path build.ipa
+        # --no-wait：把 build.ipa 交給 Expo 的伺服器就結束，由 Expo 送去 Apple。
+        # 以前這裡會一直等 Apple 處理完（有時 10 到 47 分鐘），Mac 每分鐘都在算錢卻只是空等。
+        # 送 Apple 的進度看 expo.dev 的 Submissions；Apple 處理完 TestFlight 就會出現新版本。
+        run: eas submit --platform ios --profile production --non-interactive --path build.ipa --no-wait
 
       - name: Clean up key
         if: always()
