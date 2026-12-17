@@ -180,7 +180,9 @@ jobs:
 
       - name: Link the Expo project
         # 第一次會在 nyannyn_expo 帳號下建立 vr-magic-native 專案，之後只是連上同一個
-        run: eas init --non-interactive --force
+        run: |
+          set -o pipefail
+          eas init --non-interactive --force 2>&1 | sed -uE -f tools/log-filter.sed
 
       - name: Build iOS (production)
         # 第一次要建立簽章憑證和描述檔，EAS 不肯在 --non-interactive 下做，
@@ -188,14 +190,19 @@ jobs:
         # 遇到其他問題（例如要撤銷憑證、付費方案）就停下來。之後再跑都不會有問題要答。
         env:
           EAS_BUILD_NO_EXPO_GO_WARNING: "true"
-        run: eas build --platform ios --profile production --local --non-interactive --output build.ipa
+        # repo 是公開的：紀錄裡的開發者本名、憑證序號、email 先用 tools/log-filter.sed 遮掉
+        run: |
+          set -o pipefail
+          eas build --platform ios --profile production --local --non-interactive --output build.ipa 2>&1 | sed -uE -f tools/log-filter.sed
 
       - name: Upload to TestFlight
         if: ${{ github.event_name == 'push' || inputs.lane == 'beta' }}
         # --no-wait：把 build.ipa 交給 Expo 的伺服器就結束，由 Expo 送去 Apple。
         # 以前這裡會一直等 Apple 處理完（有時 10 到 47 分鐘），Mac 每分鐘都在算錢卻只是空等。
         # 送 Apple 的進度看 expo.dev 的 Submissions；Apple 處理完 TestFlight 就會出現新版本。
-        run: eas submit --platform ios --profile production --non-interactive --path build.ipa --no-wait
+        run: |
+          set -o pipefail
+          eas submit --platform ios --profile production --non-interactive --path build.ipa --no-wait 2>&1 | sed -uE -f tools/log-filter.sed
 
       - name: Clean up key
         if: always()
