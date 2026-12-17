@@ -29,7 +29,7 @@ enum FireArt {
     let cx: CGFloat = 128, cy = ballY, r: CGFloat = 84 * k
     let p = CGMutablePath()
     // tongues: (x offset of the tip, tip height above the middle, width at the root)
-    let tongues: [(CGFloat, CGFloat, CGFloat)] = [(-58, 120, 46), (-22, 205, 60), (18, 245, 64), (52, 160, 50), (78, 95, 36)]
+    let tongues: [(CGFloat, CGFloat, CGFloat)] = [(-58, 125, 56), (-22, 210, 70), (18, 250, 74), (52, 165, 60), (78, 100, 44)]
     p.addArc(center: CGPoint(x: cx, y: cy), radius: r, startAngle: 0, endAngle: .pi, clockwise: false)
     // up the left side, then each tongue from left to right, then down to the start
     var x = cx - r
@@ -56,7 +56,7 @@ enum FireArt {
       // each layer is drawn only as its blurred shadow (the shape itself lands off the picture), so the
       // flames are soft all over instead of hard bands
       let away: CGFloat = 2000
-      for (k, col, blur) in layers {
+      for (k, col, blur) in layers + layers.prefix(2) { // the outer flames twice, so the tongues stay strong
         g.saveGState()
         g.setShadow(offset: CGSize(width: -away, height: 0), blur: blur, color: col.cgColor)
         g.translateBy(x: away, y: 0)
