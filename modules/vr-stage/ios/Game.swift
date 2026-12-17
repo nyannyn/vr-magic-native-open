@@ -498,6 +498,8 @@ final class Game {
       // painted on, not added as light: added light washed out to pale pink on her bright hand (Mac test, 0.1.0 (24))
       let m = Game.painted(img, opacity: op)
       m.diffuse.mipFilter = .linear
+      // a little bluer: white lines over skin read as pale lavender
+      m.multiply.contents = UIColor(red: 0.62, green: 0.8, blue: 1, alpha: 1)
       plane.materials = [m]
       let n = SCNNode(geometry: plane)
       n.renderingOrder = order

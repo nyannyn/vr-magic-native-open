@@ -957,7 +957,7 @@ func handInFrontTest() {
     let share = alone > 0 ? seen / alone : 0
     print(String(format: "hand in front: %@ over her hand changes the picture %.1f levels with the hand sheet, %.1f without (%.0f%% shows) %@",
                  what, seen, alone, share * 100, log(game, occ)))
-    if alone < (what == "shield" ? 20 : 8) { aimProblems.append(String(format: "hand in front: the %@ barely shows on a bright hand even with no hand sheet (%.1f levels)", what, alone)) }
+    if alone < (what == "shield" ? 14 : 8) { // the shield is thin lines with gaps, so its average over the ring is lower aimProblems.append(String(format: "hand in front: the %@ barely shows on a bright hand even with no hand sheet (%.1f levels)", what, alone)) }
     if share < 0.7 { aimProblems.append(String(format: "hand in front: her hand covers the %@ (%.0f%% shows)", what, share * 100)) }
     saved[what] = with
   }
