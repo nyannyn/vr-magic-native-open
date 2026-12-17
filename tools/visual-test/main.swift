@@ -1098,6 +1098,41 @@ func monsterTest() {
   if closeGold < 0.01 || nobagGold < 0.05 {
     aimProblems.append(String(format: "monster: too little golden brown for the eyes check (%.1f%% / %.1f%%)", closeGold * 100, nobagGold * 100))
   }
+  // the dropped bag (asked 12-17): it floats where it landed, and she picks it up by reaching for it with a hand
+  game.camera = cam.simdWorldTransform
+  for _ in 0..<90 { clockT += 1.0 / 60; game.update(dt: 1 / 60) }
+  if let spot = game.droppedBagSpots.first {
+    // a look from where she stands, at the floating bag
+    let look = SCNNode(); look.camera = SCNCamera(); look.camera?.zNear = 0.01
+    look.simdPosition = cam.simdWorldPosition
+    look.look(at: SCNVector3(spot))
+    game.scene.rootNode.addChildNode(look)
+    r.pointOfView = look
+    try? r.snapshot(atTime: 0, with: CGSize(width: 400, height: 400), antialiasingMode: .multisampling4X).pngData()?
+      .write(to: outDir.appendingPathComponent("bag-dropped.png"))
+    look.removeFromParentNode()
+    r.pointOfView = cam
+    // a hand far from the bag's direction does not take it, even standing next to it
+    let standAt = spot + simd_normalize(simd_float3(-spot.x, 0, -spot.z) + simd_float3(0, 0, 0.0001)) * 0.5 + simd_float3(0, 0.55, 0)
+    let stand = SCNNode(); stand.simdPosition = standAt; stand.look(at: SCNVector3(spot))
+    game.camera = stand.simdWorldTransform
+    var away = HandIntent(); away.handAt = standAt + simd_float3(0.4, 0.2, 0); away.handSize = 0.1
+    clockT += 1.0 / 30; game.hands(away); game.update(dt: 1 / 30)
+    let tookWrongly = game.bagsCollected
+    // a hand reaching toward it (at arm's length, as the phone places it) takes it
+    var reach = HandIntent(); reach.handAt = standAt + simd_normalize(spot - standAt) * 0.45; reach.handSize = 0.1
+    clockT += 1.0 / 30; game.hands(reach); game.update(dt: 1 / 30)
+    for _ in 0..<30 { clockT += 1.0 / 60; game.update(dt: 1 / 60) }
+    let fireballs = (game.debugState["counts"] as? [String: Int])?["fireball"] ?? 0
+    print(String(format: "bag: floats %.2f m above the floor, %.2f m from her; hand elsewhere took %d, reaching took %d, bags left %d, fireballs %d",
+                 spot.y, simd_length(simd_float2(spot.x, spot.z)), tookWrongly, game.bagsCollected, game.droppedBagSpots.count, fireballs))
+    if tookWrongly != 0 { aimProblems.append("bag: picked up by a hand that was not reaching for it") }
+    if game.bagsCollected != 1 || !game.droppedBagSpots.isEmpty { aimProblems.append("bag: reaching for it did not pick it up") }
+    if fireballs != 0 { aimProblems.append("bag: picking it up cast a fireball") }
+  } else {
+    aimProblems.append("bag: no bag floating after it was knocked off")
+  }
+  game.camera = cam.simdWorldTransform
   // its attack: on a fixed beat (asked 12-17), arm raised with the oil drop, then the oil-drop bomb in an arc
   game.camera = cam.simdWorldTransform
   func counts() -> [String: Int] { (game.debugState["counts"] as? [String: Int]) ?? [:] }

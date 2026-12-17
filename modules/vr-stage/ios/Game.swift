@@ -79,7 +79,7 @@ final class Game {
     [
       "hp": Int(hp.rounded()), "mp": Int(mp.rounded()), "targetHp": Int(targetHp.rounded()),
       "targetPlaced": targetPlaced, "beamOn": beamOn, "shieldOn": Game.now() < shieldUntil,
-      "counts": counts, "message": Game.now() < msgUntil ? msg : "",
+      "counts": counts, "bagsCollected": bagsCollected, "message": Game.now() < msgUntil ? msg : "",
     ]
   }
 
@@ -328,17 +328,108 @@ final class Game {
       g.materials.forEach { $0.emission.contents = UIColor.black }
       n.geometry = g
     }
-    addEffect(fly) { dt in
+    // it flies up and lands floating at hand height, a little toward her and to one side, where she can pick it up
+    // (asked 12-17: 「我可以拿雞排怪獸掉下來的紙袋嗎」, only to collect it)
+    let start = fly.simdPosition
+    let floorY = target.simdWorldPosition.y
+    var rest = target.simdWorldPosition - away * 0.35 + simd_float3(-away.z, 0, away.x) * side * 0.3
+    rest.y = floorY + Game.bagHover
+    // not right in her face
+    let flat = simd_float2(rest.x - camPos.x, rest.z - camPos.z)
+    if simd_length(flat) < 0.55 { let f = simd_normalize(flat + simd_float2(0.0001, 0)) * 0.55; rest.x = camPos.x + f.x; rest.z = camPos.z + f.y }
+    let startQ = fly.simdOrientation
+    addEffect(fly) { [weak self] dt in
+      guard let self = self else { return false }
       age += dt
-      fly.simdPosition += (away * 0.5 + simd_float3(side * 0.25, 1.4 - age * 2.5, 0)) * dt
-      fly.simdLocalRotate(by: simd_quatf(angle: 6 * dt * side, axis: simd_float3(0, 0, 1)))
-      let k = max(0, 1 - age / 0.9)
-      fly.enumerateHierarchy { n, _ in n.geometry?.materials.forEach { $0.transparency = CGFloat(k) } }
-      return age < 0.9
+      let s = min(1, age / 0.8)
+      fly.simdPosition = start + (rest - start) * s + simd_float3(0, 0.5 * 4 * s * (1 - s), 0)
+      fly.simdOrientation = simd_slerp(startQ * simd_quatf(angle: 2 * .pi * side * s, axis: simd_float3(0, 0, 1)), startQ, s * s)
+      if s >= 1 { self.dropBag(fly, at: rest); return false }
+      return true
     }
     burst(bag.simdWorldPosition, UIColor(white: 1, alpha: 1), count: 160, mine: false)
     hud.shout("紙袋被打飛了！雞排怪變快了", color: UIColor(red: 1, green: 0.85, blue: 0.5, alpha: 1), secs: 1.5)
     say("紙袋被打飛了！", secs: 1.5)
+  }
+
+  // ---------- paper bags to pick up ----------
+  /// height the dropped bag floats at above the floor, about where a hand reaches
+  static let bagHover: Float = 0.75
+  /// she picks a bag up by reaching for it with any hand: her head within `bagReach` of it and her hand (as the
+  /// phone sees it) pointing at it within `bagAimDeg`. Any hand works and nothing needs to be held, so a fist never
+  /// gets the chance to become a fireball.
+  static let bagReach: Float = 0.9, bagAimDeg: Float = 22
+  private var droppedBags: [(node: SCNNode, at: simd_float3, since: Double)] = []
+  private(set) var bagsCollected = 0
+  private var lastHandTime: Double = -10
+  private var bagHintAt: Double = -100
+  var droppedBagSpots: [simd_float3] { droppedBags.map { $0.at } }
+
+  private func dropBag(_ fly: SCNNode, at p: simd_float3) {
+    let n = SCNNode()
+    n.simdPosition = p
+    scene.rootNode.addChildNode(n)
+    fly.removeFromParentNode()
+    fly.simdTransform = matrix_identity_float4x4
+    n.addChildNode(fly)
+    let bb = SCNBillboardConstraint(); bb.freeAxes = .Y
+    n.constraints = [bb]
+    // a soft white glow behind it, so it reads as something to pick up
+    let g = Game.glow(UIColor(white: 1, alpha: 1), size: 0.34)
+    g.opacity = 0.5
+    g.simdPosition = simd_float3(0, 0, -0.02)
+    n.addChildNode(g)
+    droppedBags.append((n, p, Game.now()))
+    if droppedBags.count > 3 { droppedBags.removeFirst().node.removeFromParentNode() }
+    count("bagDropped")
+  }
+
+  private func updateBags() {
+    guard !droppedBags.isEmpty else { return }
+    let t = Game.now()
+    for (i, b) in droppedBags.enumerated() {
+      b.node.simdPosition = b.at + simd_float3(0, 0.03 * Float(sin((t - b.since) * 2.2)), 0)
+      b.node.childNodes.first?.simdOrientation = simd_quatf(angle: 0.12 * Float(sin((t - b.since) * 1.7 + Double(i))), axis: simd_float3(0, 0, 1))
+    }
+    var near = false
+    var take: Int?
+    for (i, b) in droppedBags.enumerated() {
+      let toBag = b.node.simdWorldPosition - camPos
+      let d = simd_length(toBag)
+      if d < 1.6 { near = true }
+      guard d < Game.bagReach, t - lastHandTime < 0.3, let h = lastHandAt else { continue }
+      let toHand = h - camPos
+      guard simd_length(toHand) > 0.05 else { continue }
+      let cosA = simd_dot(simd_normalize(toHand), toBag / d)
+      if cosA > cos(Game.bagAimDeg * .pi / 180) { take = i; break }
+    }
+    if let i = take { collectBag(i) } else if near && t - bagHintAt > 8 {
+      bagHintAt = t
+      say("走近紙袋，伸手碰它就能收起來", secs: 2.5)
+    }
+  }
+
+  private func collectBag(_ i: Int) {
+    let b = droppedBags.remove(at: i)
+    bagsCollected += 1
+    count("bagCollected")
+    haptic.impactOccurred(intensity: 0.6)
+    burst(b.node.simdWorldPosition, UIColor(red: 1, green: 0.95, blue: 0.75, alpha: 1), count: 140, mine: false)
+    hud.shout("收集到紙袋！共 \(bagsCollected) 個", color: UIColor(red: 1, green: 0.92, blue: 0.7, alpha: 1), secs: 1.3)
+    let n = b.node
+    let from = n.simdWorldPosition
+    var age: Float = 0
+    n.constraints = []
+    // it shrinks into her hand
+    addEffect(n, parent: n.parent) { [weak self] dt in
+      guard let self = self else { return false }
+      age += dt
+      let s = min(1, age / 0.3)
+      let to = self.lastHandAt ?? (self.camPos - self.camUp * 0.2)
+      n.simdPosition = from + (to - from) * s
+      n.simdScale = simd_float3(repeating: 1 - 0.9 * s)
+      return s < 1
+    }
   }
 
   // how it moves: calm for a moment after it appears, then hops between spots around where it appeared
@@ -1007,7 +1098,7 @@ final class Game {
     let votes = recent.filter { $0 == kind }.count
     let agreed = votes >= Game.voteNeed
     palmRun = h.palm && h.aim == nil ? palmRun + 1 : 0
-    if let at = h.palmAt ?? h.fistAt ?? h.handAt { lastHandAt = at }
+    if let at = h.palmAt ?? h.fistAt ?? h.handAt { lastHandAt = at; lastHandTime = t }
     if !recent.contains("palm") { palmUsed = false }
     if h.aim != nil {
       trail.removeAll() // a pointing hand aims the laser; its moves are not throws
@@ -1121,6 +1212,7 @@ final class Game {
     if mp < Game.maxMp && !beamOn { mp = min(Game.maxMp, mp + Game.mpPerSec * dt) }
     updateTarget()
     moveMonster(dt)
+    updateBags()
     updateBeam(dt)
     var keep: [(SCNNode, (Float) -> Bool)] = []
     for e in effects {
@@ -1135,6 +1227,7 @@ final class Game {
     let t = Game.now()
     var bars = "我 \(Int(hp.rounded()))　魔力 \(Int(mp))"
     if targetPlaced { bars += "　雞排怪 \(targetAlive ? Int(targetHp.rounded()) : 0)" }
+    if bagsCollected > 0 { bars += "　紙袋 \(bagsCollected)" }
     if t < shieldUntil { bars = "🛡 " + bars }
     let line: String
     let color: UIColor
