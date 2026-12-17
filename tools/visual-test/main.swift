@@ -183,6 +183,33 @@ for file in files.filter({ ["jpg", "jpeg", "png"].contains($0.pathExtension.lowe
           print(name, String(format: "shield: %.3f off the hand's middle (right eye %.3f), radius %.3f picture heights", off, roff, rad))
           if off > 0.02 || roff > 0.03 { aimProblems.append(String(format: "\(name): shield %.3f / %.3f off the hand", off, roff)) }
           if rad < 0.05 { aimProblems.append(String(format: "\(name): shield radius only %.3f", rad)) }
+          // the magic circle really shows: its bright blue-white rim is there all the way round
+          if let cg = left?.cgImage {
+            let w = cg.width, h = cg.height
+            var px = [UInt8](repeating: 0, count: w * h * 4)
+            px.withUnsafeMutableBytes { b in
+              CGContext(data: b.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?
+                .draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            }
+            var lit = 0
+            let n = 90
+            for k in 0..<n {
+              let ang = Double(k) / Double(n) * 2 * .pi
+              var best = false
+              for f in stride(from: 0.86, through: 1.04, by: 0.01) {
+                let x = Int((Double(c.x) + cos(ang) * Double(rad) * f / Double(aspect)) * Double(w))
+                let y = Int((Double(c.y) + sin(ang) * Double(rad) * f) * Double(h))
+                guard x >= 0, y >= 0, x < w, y < h else { continue }
+                let i = (y * w + x) * 4
+                if Int(px[i + 2]) > 215 && Int(px[i + 2]) >= Int(px[i]) + 8 { best = true; break }
+              }
+              if best { lit += 1 }
+            }
+            let share = Double(lit) / Double(n)
+            print(name, String(format: "shield rim shows on %.0f%% of the way round", share * 100))
+            if share < 0.6 { aimProblems.append(String(format: "\(name): shield rim shows on only %.0f%%", share * 100)) }
+          }
         } else {
           aimProblems.append("\(name): shield up but no open hand found")
         }

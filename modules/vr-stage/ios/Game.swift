@@ -87,6 +87,7 @@ final class Game {
     buildBeam()
     buildCharge()
     haptic.prepare()
+    ShieldArt.warm()
   }
 
   // ---------- small helpers ----------
@@ -419,26 +420,31 @@ final class Game {
     shieldCoolUntil = t + Game.shieldCooldown
     count("shield", ms: ms)
     let blue = UIColor(red: 0.44, green: 0.66, blue: 1, alpha: 1)
-    // a round shield over the open hand, thin rims only so the room still shows through
+    // a round magic circle held up in front of the open palm: a faint glowing disc, a band of runes and an
+    // eight-point star that turn opposite ways (ShieldArt draws them, an original pattern)
     moveShield(center: center, edge: edge)
     let shield = SCNNode()
-    let spin = SCNNode()
+    let spin = SCNNode() // grows open when the shield goes up
     shield.addChildNode(spin)
-    for (r, pipe, op) in [(0.11, 0.003, 0.9), (0.085, 0.002, 0.45)] as [(CGFloat, CGFloat, CGFloat)] {
-      let ring = SCNNode(geometry: SCNTorus(ringRadius: r, pipeRadius: pipe))
-      ring.geometry?.materials = [Game.additive(UIColor(red: 0.8, green: 0.89, blue: 1, alpha: 1), opacity: op)]
-      ring.eulerAngles.x = .pi / 2
-      spin.addChildNode(ring)
+    let art = ShieldArt.art
+    let side = CGFloat(Game.shieldRing * 2)
+    func layer(_ img: UIImage, _ op: CGFloat, _ order: Int) -> SCNNode {
+      let plane = SCNPlane(width: side, height: side)
+      let m = Game.additive(img, opacity: op)
+      m.diffuse.mipFilter = .linear
+      plane.materials = [m]
+      let n = SCNNode(geometry: plane)
+      n.renderingOrder = order
+      spin.addChildNode(n)
+      return n
     }
-    for i in 0..<4 {
-      let spark = Game.glow(blue, size: 0.025)
-      let a = Float(i) / 4 * 2 * .pi
-      spark.simdPosition = simd_float3(cos(a) * 0.11, sin(a) * 0.11, 0)
-      spin.addChildNode(spark)
-    }
+    _ = layer(art.disc, 1, 60)
+    let band = layer(art.band, 0.95, 61)
+    let star = layer(art.star, 0.85, 62)
+    let raisedAt = t
     // drawn last and over everything: it is far away only so both eyes agree, it is still in front of the target
     shield.enumerateHierarchy { n, _ in
-      n.renderingOrder = 60
+      if n.renderingOrder < 60 { n.renderingOrder = 60 }
       n.geometry?.materials.forEach { $0.readsFromDepthBuffer = false; $0.writesToDepthBuffer = false }
     }
     let place = { [weak self] in
@@ -457,7 +463,11 @@ final class Game {
       let left = self.shieldUntil - Game.now()
       shield.isHidden = left < 0.5 && sin(Game.now() * 30) < 0 // blinks before it ends
       place()
-      spin.eulerAngles.z += 0.02
+      let age = Float(Game.now() - raisedAt)
+      let open = min(1, age / 0.18)
+      spin.simdScale = simd_float3(repeating: 0.55 + 0.45 * (1 - (1 - open) * (1 - open)))
+      band.eulerAngles.z += 0.012
+      star.eulerAngles.z -= 0.02
       return left > 0
     }
   }

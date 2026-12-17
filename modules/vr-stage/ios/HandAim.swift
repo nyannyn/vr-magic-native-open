@@ -126,7 +126,16 @@ enum HandAim {
     }
     if let h = found.first(where: { $0.isOpenPalm }), !h.pts.isEmpty {
       let xs = h.pts.values.map { $0.x }, ys = h.pts.values.map { $0.y }
-      let c = CGPoint(x: (xs.min()! + xs.max()!) / 2, y: (ys.min()! + ys.max()!) / 2)
+      let box = CGPoint(x: (xs.min()! + xs.max()!) / 2, y: (ys.min()! + ys.max()!) / 2)
+      // the shield is held up by the palm, so centre it on the palm (wrist and knuckles), leaning a little
+      // towards the fingers so it still covers the whole hand
+      let base = [Hand.Joint.wrist, .indexMCP, .middleMCP, .ringMCP, .littleMCP].compactMap { h.p($0) }
+      var c = box
+      if base.count >= 3 {
+        let px = base.map { $0.x }.reduce(0, +) / CGFloat(base.count)
+        let py = base.map { $0.y }.reduce(0, +) / CGFloat(base.count)
+        c = CGPoint(x: px + (box.x - px) * 0.35, y: py + (box.y - py) * 0.35)
+      }
       let a = h.aspect
       let r = h.pts.values.map { hypot(($0.x - c.x) * a, $0.y - c.y) }.max() ?? 0
       intent.palmPic = c
