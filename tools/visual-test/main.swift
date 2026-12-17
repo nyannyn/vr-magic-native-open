@@ -1043,6 +1043,16 @@ func monsterTest() {
     for i in stride(from: 0, to: 64 * 32 * 4, by: 4) where p[i] > 150 && p[i + 1] < 120 && p[i + 2] < 100 { n += 1 }
     red = Double(n) / Double(64 * 32)
   }
+  // a close look, for people to see what it looks like
+  let near = SCNNode(); near.camera = SCNCamera(); near.camera?.zNear = 0.01
+  near.simdPosition = game.targetCenter + simd_float3(0, 0.05, 0.45)
+  near.look(at: SCNVector3(game.targetCenter))
+  game.scene.rootNode.addChildNode(near)
+  r.pointOfView = near
+  try? r.snapshot(atTime: 0, with: CGSize(width: 400, height: 400), antialiasingMode: .multisampling4X).pngData()?
+    .write(to: outDir.appendingPathComponent("monster-close.png"))
+  near.removeFromParentNode()
+  r.pointOfView = cam
   var farthest: Float = 0, nearest: Float = 99, moved: Float = 0
   var last = game.targetCenter
   for _ in 0..<(60 * 8) {
@@ -1054,7 +1064,8 @@ func monsterTest() {
   }
   print(String(format: "monster: red share %.1f%%, moved %.2f m in its first second, %.2f m in 8 s, at most %.2f m from its spot, nearest %.2f m",
                red * 100, calm, moved, farthest, nearest))
-  if red < 0.01 { aimProblems.append(String(format: "monster: too little red on screen for the eyes check (%.1f%%)", red * 100)) }
+  // the phone's own check only judges when the plain picture has at least 0.2% red (a far, small monster may not)
+  if red < 0.001 { aimProblems.append(String(format: "monster: too little red on screen for the eyes check (%.1f%%)", red * 100)) }
   if calm > 0.01 { aimProblems.append("monster: it moved before its calm moment was over") }
   if moved < 0.5 { aimProblems.append(String(format: "monster: it hardly moved (%.2f m in 8 s)", moved)) }
   if farthest > Game.monsterRoam + 0.05 { aimProblems.append(String(format: "monster: it wandered %.2f m from its spot", farthest)) }

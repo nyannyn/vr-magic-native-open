@@ -253,7 +253,9 @@ final class Game {
     _ = part(SCNSphere(radius: 0.016), black, at: simd_float3(0, -0.018, 0.094), scale: simd_float3(1, 0.45, 0.35), on: face)
     // short pointed ears, leaning out
     for (x, tilt) in [(-0.055, 0.45), (0.055, -0.45)] as [(Float, Float)] {
-      let ear = part(SCNCone(topRadius: 0, bottomRadius: 0.026, height: 0.065), dark, at: simd_float3(x, 0.09, -0.01), on: face)
+      // soft round-tipped ears in the body's colour (dark pointed ones looked like little horns)
+      let ear = part(SCNCone(topRadius: 0.008, bottomRadius: 0.028, height: 0.06), coral, at: simd_float3(x, 0.088, -0.01), on: face)
+      _ = part(SCNSphere(radius: 0.008), coral, at: simd_float3(0, 0.03, 0), on: ear)
       ear.eulerAngles.z = tilt
     }
     // stubby feet on the floor (they do not hop with the body)
