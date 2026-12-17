@@ -392,6 +392,15 @@ final class Game {
       face.simdScale = simd_float3(1 - 0.012 * b, 1 + 0.015 * b, 1) // breathing
       for (i, a) in arms.enumerated() { let sgn: Float = i == 0 ? 1 : -1; a.simdOrientation = simd_quatf(angle: sgn * 0.12 * b, axis: simd_float3(0, 0, 1)) }
     }
+    if arms.count > 1 {
+      let since = Float(t - throwAt)
+      if charging {
+        let up = Float(min(1, (Game.windUpSecs - max(0, nextShot - t)) / 0.35))
+        arms[1].simdOrientation = simd_quatf(angle: 0.75 * up, axis: simd_float3(0, 0, 1)) * simd_quatf(angle: -0.5 * up, axis: simd_float3(1, 0, 0))
+      } else if since < 0.35 {
+        arms[1].simdOrientation = simd_quatf(angle: 0.9 * sin(.pi * since / 0.35), axis: simd_float3(1, 0, 0))
+      }
+    }
     if t < flashUntil {
       bodyMats.forEach { $0.emission.contents = UIColor(white: 0.75, alpha: 1) }
     } else if !charging {
@@ -419,7 +428,8 @@ final class Game {
     targetPlaced = true
     targetAlive = true
     targetHp = Game.maxHp
-    nextShot = Game.now() + 8
+    nextShot = Game.now() + Game.firstAttackAfter
+    dropHeldBomb()
     home = p; goal = nil; restUntil = Game.now() + Game.monsterCalmSecs
     bagOn()
     burst(p + simd_float3(0, 0.05, 0), UIColor(red: 1, green: 0.7, blue: 0.28, alpha: 1), count: 200)
@@ -444,7 +454,7 @@ final class Game {
     if targetHp > 0 && monsterBagged && targetHp <= Game.maxHp / 2 { knockBagOff() }
     if targetHp <= 0 {
       targetAlive = false
-      charging = false
+      dropHeldBomb()
       warnOrb.isHidden = true
       burst(targetCenter, UIColor(red: 1, green: 0.7, blue: 0.28, alpha: 1), count: 600)
       hud.shout("打倒雞排怪！", color: UIColor(red: 1, green: 0.83, blue: 0.42, alpha: 1), secs: 1.5)
@@ -458,32 +468,137 @@ final class Game {
         self.restUntil = Game.now() + Game.monsterCalmSecs
         self.bagOn()
         self.target.isHidden = false
-        self.nextShot = Game.now() + 8
+        self.nextShot = Game.now() + Game.firstAttackAfter
       }
     }
   }
 
+  // its attack (asked 12-17 after (27)): on a fixed beat, every `attackEvery` seconds, it raises its right arm with
+  // an oil drop growing in its hand (the wind-up), then throws the oil-drop bomb at her in an arc
+  static let attackEvery: Double = 6, windUpSecs: Double = 1.2, firstAttackAfter: Double = 4
+  private var heldBomb: SCNNode?
+  private var throwAt: Double = -10
+  /// the oil-drop bomb in flight, for the Mac test
+  private(set) weak var flyingBomb: SCNNode?
+  static let throwHand = simd_float3(0.085, 0.1, 0) // the right hand, in its arm's space
+
   private func updateTarget() {
     guard targetPlaced, targetAlive else { return }
-    let left = nextShot - Game.now()
-    if left < 2 && !charging {
+    let t = Game.now()
+    let left = nextShot - t
+    if left < Game.windUpSecs && !charging {
       charging = true
-      hud.shout("雞排怪要攻擊了！張開手掌開盾", color: UIColor(red: 1, green: 0.48, blue: 0.42, alpha: 1), secs: 1.6)
-      say("雞排怪在蓄力，快開盾", secs: 2)
+      count("windUp")
+      hud.shout("雞排怪舉手了！張開手掌開盾", color: UIColor(red: 1, green: 0.78, blue: 0.35, alpha: 1), secs: 1.1)
+      if arms.count > 1 {
+        let b = Game.oilBomb()
+        b.simdPosition = Game.throwHand + simd_float3(0, 0.03, 0)
+        b.simdScale = simd_float3(repeating: 0.3)
+        arms[1].addChildNode(b)
+        heldBomb = b
+      }
     }
-    if charging {
-      warnOrb.isHidden = false
-      let remain: Double = max(0.0, left) / 2.0
-      let k = Float(0.4 + 2.2 * (1.0 - remain))
-      warnOrb.scale = SCNVector3(k, k, k)
-      bodyMats.forEach { $0.emission.contents = sin(Game.now() * 20) > 0 ? UIColor(red: 0.6, green: 0.05, blue: 0, alpha: 1) : UIColor.black }
+    if charging, let b = heldBomb {
+      let k = Float(1 - max(0, left) / Game.windUpSecs)
+      b.simdScale = simd_float3(repeating: 0.3 + 0.7 * k)
     }
     if left <= 0 {
       charging = false
-      warnOrb.isHidden = true
-      bodyMats.forEach { $0.emission.contents = UIColor.black }
-      nextShot = Game.now() + 10 + Double.random(in: 0...4)
-      incomingFireball(from: targetCenter)
+      // a fixed beat: the next throw is one beat after this one was due, not after a random wait
+      nextShot += Game.attackEvery
+      if nextShot < t { nextShot = t + Game.attackEvery }
+      throwAt = t
+      let from = heldBomb?.simdWorldPosition ?? targetCenter
+      heldBomb?.removeFromParentNode(); heldBomb = nil
+      count("oilBomb")
+      incomingOilBomb(from: from)
+    }
+  }
+
+  private func dropHeldBomb() {
+    heldBomb?.removeFromParentNode(); heldBomb = nil
+    charging = false
+  }
+
+  /// the oil-drop bomb, our own design: a glossy amber drop of hot oil with a white shine, a darker amber heart and a
+  /// small sizzling spark at its tip (pointing up; in flight the tip trails behind)
+  static func oilBomb() -> SCNNode {
+    let n = SCNNode()
+    let amber = SCNMaterial()
+    amber.lightingModel = .phong
+    amber.diffuse.contents = UIColor(red: 0.98, green: 0.68, blue: 0.12, alpha: 1)
+    amber.emission.contents = UIColor(red: 0.45, green: 0.22, blue: 0.0, alpha: 1)
+    amber.specular.contents = UIColor.white
+    amber.shininess = 60
+    amber.transparency = 0.93
+    func lit(_ g: SCNGeometry) -> SCNNode {
+      let p = SCNNode(geometry: g)
+      p.categoryBitMask |= Game.monsterLight
+      return p
+    }
+    let ball = SCNSphere(radius: 0.03); ball.materials = [amber]
+    n.addChildNode(lit(ball))
+    let tip = SCNCone(topRadius: 0.0, bottomRadius: 0.026, height: 0.04); tip.materials = [amber]
+    let tn = lit(tip); tn.simdPosition = simd_float3(0, 0.03, 0); n.addChildNode(tn)
+    let heart = SCNSphere(radius: 0.016)
+    heart.materials = [Game.flat(UIColor(red: 0.75, green: 0.36, blue: 0.02, alpha: 1))]
+    let hn = SCNNode(geometry: heart); hn.simdPosition = simd_float3(0, -0.004, 0); hn.opacity = 0.55; n.addChildNode(hn)
+    let shine = SCNSphere(radius: 0.0075); shine.materials = [Game.flat(.white)]
+    let sn = SCNNode(geometry: shine); sn.simdPosition = simd_float3(-0.012, 0.012, 0.024); n.addChildNode(sn)
+    let spark = Game.glow(UIColor(red: 1, green: 0.55, blue: 0.1, alpha: 1), size: 0.05)
+    spark.simdPosition = simd_float3(0, 0.055, 0)
+    spark.name = "spark"
+    n.addChildNode(spark)
+    return n
+  }
+
+  private func incomingOilBomb(from start: simd_float3) {
+    let node = Game.oilBomb()
+    node.simdPosition = start
+    // little drops of oil trailing behind it
+    let trail = SCNParticleSystem()
+    trail.particleImage = Game.glowImage(.white)
+    trail.particleColor = UIColor(red: 1, green: 0.72, blue: 0.2, alpha: 1)
+    trail.birthRate = 40; trail.particleLifeSpan = 0.35; trail.particleSize = 0.012
+    trail.particleVelocity = 0.05; trail.spreadingAngle = 180
+    trail.blendMode = .additive
+    trail.emitterShape = SCNSphere(radius: 0.01)
+    node.addParticleSystem(trail)
+    flyingBomb = node
+    var s: Float = 0
+    let dur = Float(max(0.75, Double(simd_distance(start, camPos)) / 3.2))
+    var last = start
+    addEffect(node) { [weak self] dt in
+      guard let self = self else { return false }
+      s += dt / dur
+      // it lands just in front of her (arm's length), following her head as it flies
+      let goal = self.camPos - self.camUp * 0.1
+      let back = simd_normalize(start - goal + simd_float3(0, 0.0001, 0))
+      let end = goal + back * 0.7
+      let p = start + (end - start) * min(1, s) + simd_float3(0, 0.45 * 4 * s * (1 - s), 0)
+      node.simdPosition = p
+      let v = p - last; last = p
+      if simd_length(v) > 1e-5 { node.simdOrientation = simd_quatf(from: simd_float3(0, 1, 0), to: -simd_normalize(v)) }
+      let d = simd_distance(p, goal)
+      node.simdScale = simd_float3(repeating: 1.5 * Float(min(1, max(0.45, (d - 0.4) / 1.0))))
+      if let sp = node.childNode(withName: "spark", recursively: false) { sp.opacity = CGFloat(0.6 + 0.4 * Float.random(in: 0...1)) }
+      if s >= 1 {
+        let oil = UIColor(red: 1, green: 0.72, blue: 0.18, alpha: 1)
+        if Game.now() < self.shieldUntil {
+          self.burst(p, UIColor(red: 0.8, green: 0.89, blue: 1, alpha: 1), mine: false)
+          self.burst(p, oil, count: 120, mine: false)
+          self.hud.shout("擋住了！", color: UIColor(red: 0.8, green: 0.89, blue: 1, alpha: 1), secs: 0.8)
+        } else {
+          self.burst(p, oil, count: 260, mine: false)
+          self.hp = max(0, self.hp - Game.targetShot)
+          self.hud.flash(.red)
+          self.haptic.impactOccurred(intensity: 1)
+          self.say("被油滴炸彈打中 −\(Int(Game.targetShot))")
+          if self.hp <= 0 { self.knockedOut() }
+        }
+        return false
+      }
+      return true
     }
   }
 

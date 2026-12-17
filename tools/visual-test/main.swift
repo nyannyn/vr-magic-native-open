@@ -1098,4 +1098,45 @@ func monsterTest() {
   if closeGold < 0.01 || nobagGold < 0.05 {
     aimProblems.append(String(format: "monster: too little golden brown for the eyes check (%.1f%% / %.1f%%)", closeGold * 100, nobagGold * 100))
   }
+  // its attack: on a fixed beat (asked 12-17), arm raised with the oil drop, then the oil-drop bomb in an arc
+  game.camera = cam.simdWorldTransform
+  func counts() -> [String: Int] { (game.debugState["counts"] as? [String: Int]) ?? [:] }
+  func closeShot(_ name: String, at p: simd_float3, from dist: Float) {
+    let n = SCNNode(); n.camera = SCNCamera(); n.camera?.zNear = 0.01
+    let toCam = simd_normalize(cam.simdWorldPosition - p)
+    n.simdPosition = p + toCam * dist + simd_float3(0, 0.03, 0)
+    n.look(at: SCNVector3(p))
+    game.scene.rootNode.addChildNode(n)
+    r.pointOfView = n
+    try? r.snapshot(atTime: 0, with: CGSize(width: 400, height: 400), antialiasingMode: .multisampling4X).pngData()?
+      .write(to: outDir.appendingPathComponent(name))
+    n.removeFromParentNode()
+    r.pointOfView = cam
+  }
+  var throws: [Double] = [], windUps: [Double] = []
+  var shotWindUp = false, shotBomb = false
+  let t0 = clockT
+  for _ in 0..<(60 * 26) {
+    let before = counts()
+    clockT += 1.0 / 60; game.update(dt: 1 / 60)
+    let now = counts()
+    if (now["windUp"] ?? 0) > (before["windUp"] ?? 0) { windUps.append(clockT - t0) }
+    if (now["oilBomb"] ?? 0) > (before["oilBomb"] ?? 0) { throws.append(clockT - t0) }
+    if !shotWindUp, let w = windUps.first, clockT - t0 >= w + 0.8 {
+      shotWindUp = true
+      closeShot("monster-windup-close.png", at: game.targetCenter + simd_float3(0, 0.05, 0), from: 0.55)
+    }
+    if !shotBomb, let th = throws.first, clockT - t0 >= th + 0.3, let b = game.flyingBomb {
+      shotBomb = true
+      closeShot("oil-bomb-close.png", at: b.simdWorldPosition, from: 0.3)
+    }
+  }
+  let gaps = zip(throws.dropFirst(), throws).map { $0 - $1 }
+  print("monster attack: wind-ups at " + windUps.map { String(format: "%.2f", $0) }.joined(separator: " ") +
+        " s, throws at " + throws.map { String(format: "%.2f", $0) }.joined(separator: " ") + " s")
+  if throws.count < 3 { aimProblems.append("monster attack: fewer than 3 throws in 26 s (\(throws.count))") }
+  if let g = gaps.first(where: { abs($0 - Game.attackEvery) > 0.05 }) { aimProblems.append(String(format: "monster attack: not a steady beat (gap %.2f s)", g)) }
+  if throws.contains(where: { th in th > Game.windUpSecs + 0.1 && !windUps.contains(where: { abs(th - $0 - Game.windUpSecs) < 0.05 }) }) { aimProblems.append("monster attack: wind-up is not before every throw") }
+  if !shotWindUp || !shotBomb { aimProblems.append("monster attack: no wind-up or bomb picture") }
+
 }
