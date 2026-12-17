@@ -570,8 +570,11 @@ final class Game {
   private var fistSeenPos: simd_float3?
   /// open palm detections in a row
   private var palmRun = 0
-  /// the palm that just threw a fireball raises no shield until the hand changes
+  /// the palm that just threw a fireball raises no shield at once; kept open `shieldAfterFire` longer, it does
+  /// (her 0.1.0 (22) log: fist then open, the shield never came while the hand stayed open)
   private var palmUsed = false
+  private var palmUsedAt: Double = -10
+  static let shieldAfterFire: Double = 0.35
   /// where the main hand was over the last moments, for throws
   private var trail: [(t: Double, at: simd_float3, size: CGFloat)] = []
   /// how the last fireball was cast: "open" or "throw", for the log
@@ -674,6 +677,7 @@ final class Game {
       let from = fistSeenPos ?? h.handAt
       fistSeenAt = -10
       palmUsed = true
+      palmUsedAt = t
       hideCharge()
       lastFireWay = "open"
       castFireball(from: from, ms: ms)
@@ -686,6 +690,7 @@ final class Game {
     }
     if h.palm && t < shieldUntil { moveShield(center: h.palmAt, edge: h.palmEdgeAt) }
     if h.palm {
+      if palmUsed && t - palmUsedAt >= Game.shieldAfterFire { palmUsed = false }
       if votes >= Game.quickNeed && !palmUsed && t >= shieldUntil && t >= shieldCoolUntil {
         let ms = castMs("palm")
         hideCharge()

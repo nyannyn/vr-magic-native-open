@@ -353,8 +353,11 @@ do {
   func run(_ n: Int, _ f: (Int) -> HandIntent) -> [HandIntent] { (0..<n).map(f) }
   let still = { (k: Int) in hand(0.05, -0.1) }
   var seqs: [Seq] = []
-  // fist held, then opened: one fireball, no shield while the hand stays open
+  // fist held, then opened and kept open for 1 s: one fireball, then the shield (her 0.1.0 (22) log)
   seqs.append(Seq(name: "fist then open", steps: run(20) { _ in hand(0.05, -0.1, fist: true) } + run(60) { _ in hand(0.05, -0.1, palm: true) },
+                  want: ["fireball": 1, "shield": 1]))
+  // fist, opened for a moment only (0.2 s): the fireball and no shield
+  seqs.append(Seq(name: "fist then quick open", steps: run(20) { _ in hand(0.05, -0.1, fist: true) } + run(12) { _ in hand(0.05, -0.1, palm: true) } + run(30) { _ in HandIntent() },
                   want: ["fireball": 1, "shield": 0]))
   // fist flickering with unclear pictures (as in her log), then opened
   seqs.append(Seq(name: "flickering fist then open", steps: run(20) { k in hand(0.05, -0.1, fist: k % 3 != 1) } + run(4) { _ in still(0) } + run(10) { _ in hand(0.05, -0.1, palm: true) },
@@ -717,6 +720,25 @@ func occluderTest() {
   print(String(format: "occluder: masked part differs from the plain picture by %.1f levels; box shows on %.0f%% of the open part", mean, share * 100))
   if mean > 14 { aimProblems.append(String(format: "occluder: her hand is drawn %.1f levels off the camera picture", mean)) }
   if share < 0.9 { aimProblems.append(String(format: "occluder: the target is hidden outside her hand (%.0f%% shows)", share * 100)) }
+  // the shield held over her hand: the hand must not cover the shield's circle (her 0.1.0 (22) screenshots)
+  box.isHidden = false; occ.node.isHidden = false
+  let kx = (Float(0.4 * Double(W)) - Float(W) / 2) / fy * 6, kr = Float(0.05 * Double(H)) / fy * 6
+  occ.keepOut(center: simd_float3(kx, 0, -6), edge: simd_float3(kx + kr, 0, -6))
+  let kept = shot()
+  var inShare = 0.0, k = 0.0
+  region(0.385, 0.415, 0.475, 0.525) { o in
+    if kept[o] > 180 && kept[o + 1] < 70 && kept[o + 2] < 70 { inShare += 1 }
+    k += 1
+  }
+  var stillHid = 0.0, k2 = 0.0
+  region(0.2, 0.3, 0.42, 0.58) { o in
+    for c in 0..<3 { stillHid += abs(Double(kept[o + c]) - Double(plain[o + c])) }
+    k2 += 3
+  }
+  occ.keepOut(center: nil, edge: nil)
+  print(String(format: "occluder: inside the shield's circle the hand sheet steps aside on %.0f%%; elsewhere still %.1f levels off the picture", inShare * 100, stillHid / max(1, k2)))
+  if inShare < 0.9 { aimProblems.append(String(format: "occluder: her hand still covers the shield (%.0f%% clear)", inShare * 100)) }
+  if stillHid / max(1, k2) > 14 { aimProblems.append("occluder: the shield's gap spread over the whole hand") }
 }
 occluderTest()
 

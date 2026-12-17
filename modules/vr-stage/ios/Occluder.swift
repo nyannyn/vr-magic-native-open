@@ -33,6 +33,7 @@ final class HandOccluder {
     material.diffuse.contents = HandOccluder.dot()
     material.shaderModifiers = [.fragment: HandOccluder.shader]
     material.setValue(NSNumber(value: HandOccluder.maxDepth), forKey: "maxDepth")
+    material.setValue(NSValue(scnVector4: SCNVector4(0, 0, 0, 0)), forKey: "keepOut")
     node.renderingOrder = HandOccluder.order
     node.isHidden = true
     node.name = "handOccluder"
@@ -56,6 +57,26 @@ final class HandOccluder {
                         elements: [SCNGeometryElement(indices: idx, primitiveType: .triangles)])
     g.materials = [material]
     node.geometry = g
+  }
+
+  /// Where the shield is, so her hand never hides it: the shield is held in front of the palm, and the hand
+  /// sheet must not cover it (her 0.1.0 (22) screenshots: the circle behind her hand). `center` and `edge` are
+  /// world points of the shield's middle and rim; nil when it is down. Call after placing `node`.
+  func keepOut(center: simd_float3?, edge: simd_float3?) {
+    var v = SCNVector4(0, 0, 0, 0)
+    if let s = shape, let c = center, let e = edge {
+      let inv = node.simdWorldTransform.inverse
+      func pic(_ p: simd_float3) -> simd_float2? {
+        let q = inv * simd_float4(p, 1)
+        guard q.z < -0.01 else { return nil }
+        return simd_float2(s.cx + s.fx * q.x / -q.z, s.cy - s.fy * q.y / -q.z)
+      }
+      if let pc = pic(c), let pe = pic(e) {
+        let r = simd_distance(pc, pe) * 1.08
+        v = SCNVector4(pc.x / s.w, pc.y / s.h, r / s.w, r / s.h)
+      }
+    }
+    material.setValue(NSValue(scnVector4: v), forKey: "keepOut")
   }
 
   /// textures for one camera picture: the picture (420f, two planes), the person mask (one byte) and the person
@@ -109,6 +130,7 @@ final class HandOccluder {
   texture2d<float> maskTex;
   texture2d<float> depthTex;
   float maxDepth;
+  float4 keepOut;
   #pragma body
   constexpr sampler s(filter::linear, address::clamp_to_edge);
   float2 uv = _surface.diffuseTexcoord;
@@ -122,6 +144,10 @@ final class HandOccluder {
   float a = (d > 0.0 && d < maxDepth) ? m : 0.0;
   // Outside her hand the sheet must leave the scene alone. Blending on this
   // sheet is not reliable in SceneKit, so drop those pixels outright.
+  if (keepOut.z > 0.0) {
+    float2 k = (uv - keepOut.xy) / keepOut.zw;
+    if (dot(k, k) < 1.0) { a = 0.0; } // the shield is there: it stays in front of her hand
+  }
   if (a < 0.5) { discard_fragment(); }
   _output.color = float4(rgb, 1.0);
   """

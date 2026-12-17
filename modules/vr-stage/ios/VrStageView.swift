@@ -367,6 +367,8 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
       occluder.setCamera(intrinsics: f.camera.intrinsics, size: f.camera.imageResolution)
       occluder.node.simdWorldTransform = f.camera.transform
       occluder.show(picture: f.capturedImage, mask: f.segmentationBuffer, depth: f.estimatedDepthData)
+      let sw = game.shieldWorld
+      occluder.keepOut(center: sw?.center, edge: sw?.edge)
       if !mapChecked, t - startT > 3 { checkHandMap(f) }
     }
     if running { takeHands() }
