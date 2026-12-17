@@ -738,7 +738,7 @@ final class Game {
     // a little off the surface toward her, so it is not lost in it
     node.simdPosition = p + n * 0.006
     node.simdOrientation = simd_quatf(from: simd_float3(0, 0, 1), to: n) * simd_quatf(angle: Float.random(in: 0..<(2 * .pi)), axis: simd_float3(0, 0, 1))
-    let sz: CGFloat = 0.34
+    let sz: CGFloat = 0.5
     let charMat = Game.painted(art.char)
     charMat.writesToDepthBuffer = false
     charMat.isDoubleSided = true
