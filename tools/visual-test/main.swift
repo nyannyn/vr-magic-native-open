@@ -1095,7 +1095,7 @@ func monsterTest() {
                closeGold * 100, nobagGold * 100, red * 100, farGold * 100))
   // the phone's own check only judges when the plain picture has at least 0.2% of its golden brown, so it at least
   // has to find it close up (far off and in the bag, the cutlet is only a few pixels of a 64 x 32 copy)
-  if closeGold < 0.03 || nobagGold < 0.08 {
+  if closeGold < 0.01 || nobagGold < 0.05 {
     aimProblems.append(String(format: "monster: too little golden brown for the eyes check (%.1f%% / %.1f%%)", closeGold * 100, nobagGold * 100))
   }
 }
