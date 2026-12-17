@@ -798,7 +798,13 @@ func fireballLook() {
   print("fireball look: middle", p[mid], p[mid + 1], p[mid + 2], "above it", p[top], p[top + 1], p[top + 2])
   if p[mid] < 230 || p[mid + 1] < 200 { aimProblems.append("fireball look: the middle is not white-hot") }
   // an orange-red flame tongue there (the big flame is painted on since 7ff1ee5, a little less bright on a dark room)
-  if p[top] < 130 || Int(p[top]) < Int(p[top + 2]) + 60 { aimProblems.append("fireball look: no flame above the ball") }
+  // the flames flicker at random, so look along a short strip above the ball, not at one pixel
+  var flame = false
+  for y in stride(from: 110, through: 150, by: 4) {
+    let k = (y * 400 + 200) * 4
+    if p[k] >= 130 && Int(p[k]) >= Int(p[k + 2]) + 60 { flame = true }
+  }
+  if !flame { aimProblems.append("fireball look: no flame above the ball") }
 }
 fireballLook()
 handInFrontTest()
