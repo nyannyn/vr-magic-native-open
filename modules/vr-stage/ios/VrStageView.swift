@@ -168,6 +168,14 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     left.session.delegateQueue = arQueue
     game.onCount = { [weak self] what, ms in
       self?.recorder?.cast(what, ms: ms, way: what == "fireball" ? self?.game.lastFireWay : nil)
+      // a moment later (once the hand sheet has had a frame): is the spell drawn in front of her hand?
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+        guard let self = self, var o = self.game.occlusionInfo(what) else { return }
+        o["handSheetShown"] = !self.occluder.node.isHidden
+        o["keepOut"] = self.occluder.keepOutOn
+        o["recordedFrom"] = self.shotWay
+        self.recorder?.event("occlusion", o)
+      }
     }
     game.onCharge = { [weak self] what, ms in self?.recorder?.event("charge", ["gesture": what, "ms": ms]) }
 
@@ -312,7 +320,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     l.add(to: .main, forMode: .common)
     link = l
     startT = CACurrentMediaTime()
-    eyeChecked = false
+    eyeChecked = false; shotRendererOk = nil
     planeCount = 0; trackedSince = nil; stillSince = nil; lastLook = nil
     mapChecked = false
     occluder.node.isHidden = true
@@ -371,6 +379,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
       occluder.keepOut(center: sw?.center, edge: sw?.edge)
       if !mapChecked, t - startT > 3 { checkHandMap(f) }
     }
+    if running, let f = left.session.currentFrame { noteTracking(f) }
     if running { takeHands() }
     watchForTarget(t)
     // the 眼鏡設定 screen records nothing; its flag may arrive just after the view starts
@@ -431,12 +440,64 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     tickMs = tickMs == 0 ? spent : tickMs * 0.95 + spent * 0.05
   }
 
-  /// The picture for the recording, as ARKit's own view draws it. A small offscreen renderer was used before, but
-  /// it drew the camera picture turned 90°, so in the recording the hand joints and the shield looked off her hand.
-  /// The AR view draws at 1x, so its snapshot is cheap enough (its time is logged as shotMs).
+  /// The picture for the recording. ARKit's own view (`left`) adds Apple's people occlusion as a last step, by real
+  /// distance: her hand at 0.45 m hides the shield (drawn 6 m away so both eyes agree) and part of her fireball,
+  /// though in the glasses (plain SceneKit views, no such step) both are drawn in front of her hand. So recordings
+  /// showed a problem her eyes did not have, and the eyes' problem (the hand sheet over the fireball) looked like
+  /// the same thing. Now the recording draws the shared scene again with a renderer exactly the AR view's size and
+  /// camera, which has no Apple occlusion, only our hand sheet, like the eyes.
+  /// (A small offscreen renderer of another size drew the camera picture turned 90° before, so the first pictures
+  /// are compared with the AR view's own; if they do not match, the recording keeps the AR view's snapshot.)
+  private lazy var shotRenderer: SCNRenderer = {
+    let r = SCNRenderer(device: left.device, options: nil)
+    r.scene = game.scene
+    return r
+  }()
+  /// nil: not checked yet; true: the renderer's picture matches the AR view's
+  private var shotRendererOk: Bool?
+  private func rendererShot(_ t: CFTimeInterval) -> UIImage? {
+    guard let pov = left.pointOfView, left.bounds.width > 0, !arShowsLeft, game.scene.background.contents != nil else { return nil }
+    shotRenderer.pointOfView = pov
+    let k = left.contentScaleFactor
+    return shotRenderer.snapshot(atTime: t, with: CGSize(width: left.bounds.width * k, height: left.bounds.height * k), antialiasingMode: .none)
+  }
   private func shotPicture(_ t: CFTimeInterval) -> UIImage {
+    if shotRendererOk == nil, t - startT > 2, let mine = rendererShot(t) {
+      let theirs = left.snapshot()
+      let a = VrStageView.grid(mine), b = VrStageView.grid(theirs)
+      let c = VrStageView.correlation(a, b)
+      shotRendererOk = c > 0.6
+      recorder?.event("shotCheck", ["match": Recorder.r2(Float(c)), "use": shotRendererOk == true ? "eyesScene" : "snapshot",
+                                    "size": [Int(mine.size.width * mine.scale), Int(mine.size.height * mine.scale)]])
+    }
+    if shotRendererOk == true, let img = rendererShot(t) {
+      shotWay = "eyesScene"
+      return img
+    }
     shotWay = "snapshot"
     return left.snapshot()
+  }
+
+  /// 8x8 grey levels of a picture, to compare two pictures of the same view
+  private static func grid(_ img: UIImage) -> [Double] {
+    guard let cg = img.cgImage else { return [] }
+    var px = [UInt8](repeating: 0, count: 8 * 8 * 4)
+    let drawn = px.withUnsafeMutableBytes { buf -> Bool in
+      guard let ctx = CGContext(data: buf.baseAddress, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+      ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 8, height: 8))
+      return true
+    }
+    guard drawn else { return [] }
+    return (0..<64).map { i in (Double(px[i * 4]) + Double(px[i * 4 + 1]) + Double(px[i * 4 + 2])) / 3 }
+  }
+  private static func correlation(_ a: [Double], _ b: [Double]) -> Double {
+    guard a.count == b.count, a.count > 1 else { return 0 }
+    let ma = a.reduce(0, +) / Double(a.count), mb = b.reduce(0, +) / Double(b.count)
+    var sab = 0.0, saa = 0.0, sbb = 0.0
+    for (x, y) in zip(a, b) { sab += (x - ma) * (y - mb); saa += (x - ma) * (x - ma); sbb += (y - mb) * (y - mb) }
+    return saa > 0 && sbb > 0 ? sab / (saa * sbb).squareRoot() : 0
   }
 
 
@@ -720,15 +781,51 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   }
 
   /// every hand result that arrived since the last screen refresh, oldest first, into the game
+  private var lastSettleLog: CFTimeInterval = 0
+  /// ARKit's tracking state, logged when it changes (a jump in the room's map moves the floor and the hands)
+  private var lastTracking = ""
+  private func noteTracking(_ frame: ARFrame) {
+    var s = "normal"
+    switch frame.camera.trackingState {
+    case .notAvailable: s = "notAvailable"
+    case .limited(let why):
+      switch why {
+      case .initializing: s = "limited:initializing"
+      case .relocalizing: s = "limited:relocalizing"
+      case .excessiveMotion: s = "limited:excessiveMotion"
+      case .insufficientFeatures: s = "limited:insufficientFeatures"
+      @unknown default: s = "limited:other"
+      }
+    case .normal: s = "normal"
+    }
+    if s != lastTracking {
+      lastTracking = s
+      recorder?.event("tracking", ["state": s])
+    }
+  }
+
   private func takeHands() {
     hands.setTarget(game.aimTarget)
     let results = hands.take()
     if results.isEmpty { return }
     let now = CACurrentMediaTime()
+    let camNow = left.session.currentFrame?.camera.transform
     for r in results {
       lat.add(camToHand: (r.doneT - r.frameT) * 1000, handToGame: (now - r.doneT) * 1000)
-      recorder?.note(hands: r.hands, seen: r.seen, intent: r.intent)
-      game.hands(r.intent, pictureT: r.frameT)
+      var intent = r.intent
+      if let cam = camNow {
+        let s = HandIntent.settle(r.intent, pictureCam: r.camera, cam: cam, tracked: r.tracked)
+        intent = s.intent
+        if (s.reanchored || s.aimDropped != nil) && now - lastSettleLog > 0.5 {
+          lastSettleLog = now
+          var o: [String: Any] = ["moved": Recorder.r2(s.moved), "turned": Recorder.r2(s.turned),
+                                  "reanchored": s.reanchored, "pictureTracked": r.tracked]
+          if let d = s.aimDropped { o["aimDroppedDeg"] = Recorder.r2(d) }
+          recorder?.event("handSettle", o)
+        }
+      }
+      recorder?.note(hands: r.hands, seen: r.seen, intent: intent)
+      game.hands(intent, pictureT: r.frameT)
     }
     lastHands = results[results.count - 1].hands
   }

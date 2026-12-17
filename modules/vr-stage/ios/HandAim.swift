@@ -22,6 +22,40 @@ struct HandIntent {
   var palmPic: CGPoint?
   var palmAt: simd_float3?
   var palmEdgeAt: simd_float3?
+
+  /// the same hand moved along with the camera: `m` takes the camera of the picture to the camera now
+  /// (the hand is held still in front of her face, so it moves with her head)
+  func moved(by m: simd_float4x4) -> HandIntent {
+    func p(_ v: simd_float3?) -> simd_float3? { v.map { simd_make_float3(m * simd_float4($0, 1)) } }
+    var h = self
+    if let a = aim { h.aim = (p(a.from)!, simd_normalize(simd_make_float3(m * simd_float4(a.dir, 0)))) }
+    h.fistAt = p(fistAt); h.handAt = p(handAt); h.palmAt = p(palmAt); h.palmEdgeAt = p(palmEdgeAt)
+    return h
+  }
+
+  /// When the camera of the picture and the camera now disagree a lot (ARKit's tracking jumped, or she turned
+  /// fast), the hand's world points from the picture are put where the hand is now, in front of the camera.
+  /// A laser aimed more than `aimMaxDeg` away from where she looks is dropped: it can only come from a bad picture
+  /// (her 0.1.0 (24) log: the beam started 3 m away and went backwards into the sky after the floor jumped).
+  static let jumpMeters: Float = 0.2, jumpDeg: Float = 25, aimMaxDeg: Float = 75
+  static func settle(_ h: HandIntent, pictureCam: simd_float4x4, cam: simd_float4x4, tracked: Bool)
+    -> (intent: HandIntent, moved: Float, turned: Float, reanchored: Bool, aimDropped: Float?) {
+    let m = cam * pictureCam.inverse
+    let moved = simd_length(simd_make_float3(m.columns.3))
+    let f0 = -simd_normalize(simd_make_float3(pictureCam.columns.2)), f1 = -simd_normalize(simd_make_float3(cam.columns.2))
+    let turned = acos(max(-1, min(1, simd_dot(f0, f1)))) * 180 / .pi
+    var out = h
+    let re = !tracked || moved > jumpMeters || turned > jumpDeg
+    if re { out = h.moved(by: m) }
+    var dropped: Float?
+    if let a = out.aim {
+      let deg = acos(max(-1, min(1, simd_dot(simd_normalize(a.dir), f1)))) * 180 / .pi
+      // a fingertip is always within arm's length of the camera
+      let far = simd_distance(a.from, simd_make_float3(cam.columns.3)) > 1.2
+      if deg > aimMaxDeg || far { out.aim = nil; out.lockedOn = false; dropped = far ? -1 : deg }
+    }
+    return (out, moved, turned, re, dropped)
+  }
 }
 
 /// Turns hands seen in the camera picture into what the game needs, in world positions.

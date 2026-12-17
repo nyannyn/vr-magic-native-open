@@ -135,8 +135,9 @@ for file in files.filter({ ["jpg", "jpeg", "png"].contains($0.pathExtension.lowe
   var left: UIImage?, right: UIImage?
   var beamAtShot = false
   var firstCastStep: Int?
-  // a fist only gets the fireball ready; it goes when the hand opens: the fist photo opens after 6 detections
-  let opensAt = 6
+  // a fist only gets the fireball ready; it goes when the hand opens (a fist held at least Game.fistHoldForFire):
+  // the fist photo opens after 15 detections (0.5 s)
+  let opensAt = 15
   var opened = intent
   if intent.fist && intent.aim == nil { opened.fist = false; opened.palm = true }
   for step in 1...45 { // 1.5 s at 30 frames a second
@@ -354,14 +355,17 @@ do {
   let still = { (k: Int) in hand(0.05, -0.1) }
   var seqs: [Seq] = []
   // fist held, then opened and kept open for 1 s: one fireball, then the shield (her 0.1.0 (22) log)
-  seqs.append(Seq(name: "fist then open", steps: run(20) { _ in hand(0.05, -0.1, fist: true) } + run(60) { _ in hand(0.05, -0.1, palm: true) },
+  seqs.append(Seq(name: "fist then open", steps: run(30) { _ in hand(0.05, -0.1, fist: true) } + run(60) { _ in hand(0.05, -0.1, palm: true) },
                   want: ["fireball": 1, "shield": 1]))
   // fist, opened for a moment only (0.2 s): the fireball and no shield
-  seqs.append(Seq(name: "fist then quick open", steps: run(20) { _ in hand(0.05, -0.1, fist: true) } + run(12) { _ in hand(0.05, -0.1, palm: true) } + run(30) { _ in HandIntent() },
+  seqs.append(Seq(name: "fist then quick open", steps: run(30) { _ in hand(0.05, -0.1, fist: true) } + run(12) { _ in hand(0.05, -0.1, palm: true) } + run(30) { _ in HandIntent() },
                   want: ["fireball": 1, "shield": 0]))
   // fist flickering with unclear pictures (as in her log), then opened
-  seqs.append(Seq(name: "flickering fist then open", steps: run(20) { k in hand(0.05, -0.1, fist: k % 3 != 1) } + run(4) { _ in still(0) } + run(10) { _ in hand(0.05, -0.1, palm: true) },
+  seqs.append(Seq(name: "flickering fist then open", steps: run(36) { k in hand(0.05, -0.1, fist: k % 3 != 1) } + run(4) { _ in still(0) } + run(10) { _ in hand(0.05, -0.1, palm: true) },
                   want: ["fireball": 1, "shield": 0]))
+  // a hand that closes for a moment (0.2 s) on its way to opening: the shield, no fireball (her 0.1.0 (24) log)
+  seqs.append(Seq(name: "brief fist then open", steps: run(12) { _ in hand(0.05, -0.1, fist: true) } + run(60) { _ in hand(0.05, -0.1, palm: true) },
+                  want: ["shield": 1, "fireball": 0]))
   // a fist held for 2 s: no fireball (it used to fire again every 0.9 s)
   seqs.append(Seq(name: "fist held", steps: run(120) { _ in hand(0.05, -0.1, fist: true) }, want: ["fireball": 0]))
   // open palm alone: shield, no fireball
@@ -401,6 +405,28 @@ do {
     print("fireball gestures: \(sq.name): \(counts.filter { $0.value > 0 }) way \(game.lastFireWay) first on detection \(firstFire.map(String.init) ?? "-") \(ok ? "ok" : "WRONG")")
     if !ok { aimProblems.append("fireball gestures: \(sq.name) gave \(counts), wanted \(sq.want)") }
   }
+}
+
+// hand points when ARKit's tracking jumps between the picture and now (her 0.1.0 (24) log: the beam began 3 m away
+// and went backwards into the sky): the hand is put back in front of the camera, a backwards aim is dropped
+do {
+  let picCam = matrix_identity_float4x4
+  var jumped = matrix_identity_float4x4; jumped.columns.3 = simd_float4(1, 0, 0, 1)
+  var h = HandIntent()
+  h.palm = true; h.palmAt = simd_float3(0, 0, -0.45); h.handAt = h.palmAt
+  h.aim = (from: simd_float3(0, 0, -0.45), dir: simd_float3(0, 0, -1))
+  let a = HandIntent.settle(h, pictureCam: picCam, cam: jumped, tracked: true)
+  let pa = a.intent.palmAt ?? .zero
+  print(String(format: "hand settle: camera jumped 1 m: reanchored %@, palm now %.2f %.2f %.2f", a.reanchored ? "yes" : "no", pa.x, pa.y, pa.z))
+  if !a.reanchored || simd_distance(pa, simd_float3(1, 0, -0.45)) > 0.01 { aimProblems.append("hand settle: a 1 m tracking jump did not move the hand with the camera") }
+  let b = HandIntent.settle(h, pictureCam: picCam, cam: picCam, tracked: true)
+  if b.reanchored || b.intent.aim == nil { aimProblems.append("hand settle: a still camera changed the hand or dropped a good aim") }
+  var back = h; back.aim = (from: simd_float3(0, 0, -0.45), dir: simd_normalize(simd_float3(0, 0.5, 1)))
+  let c = HandIntent.settle(back, pictureCam: picCam, cam: picCam, tracked: true)
+  print("hand settle: aim backwards and up: dropped", c.intent.aim == nil, c.aimDropped.map { String(format: "%.0f deg", $0) } ?? "-")
+  if c.intent.aim != nil { aimProblems.append("hand settle: an aim pointing backwards was kept") }
+  var far = h; far.aim = (from: simd_float3(2.4, -0.1, 2.4), dir: simd_float3(0, 0, -1))
+  if HandIntent.settle(far, pictureCam: picCam, cam: picCam, tracked: true).intent.aim != nil { aimProblems.append("hand settle: an aim starting 3 m away was kept") }
 }
 
 // the lens pass: draw a smooth colour ramp as the camera picture, once plain and once through the lens pass,
@@ -917,6 +943,11 @@ func handInFrontTest() {
     guard let at = cast(game) else { aimProblems.append("hand in front: no \(what)"); return }
     let sw = game.shieldWorld
     occ.keepOut(center: sw?.center, edge: sw?.edge)
+    // the play log's line for this cast
+    let info = game.occlusionInfo(what) ?? [:]
+    let line = info.sorted { $0.key < $1.key }.map { kv in kv.key + "=" + String(describing: kv.value) }.joined(separator: " ")
+    print("hand in front: " + what + " occlusion log line: " + line)
+    if info["inFrontOfHand"] as? Bool != true { aimProblems.append("hand in front: the \(what) is not drawn after the hand sheet (\(info))") }
     let with = shot(r)
     occ.node.isHidden = true
     let bare = shot(r)

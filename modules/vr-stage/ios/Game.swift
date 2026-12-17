@@ -19,6 +19,11 @@ final class Game {
   static let fireCost: Float = 10, fireDamage: Float = 15, fireSpeed: Float = 7, fireCooldown: Double = 0.4
   /// fireball: a fist that opens within this long after it was last seen, or a throw
   static let fistOpenWithin: Double = 1.0
+  /// ...but only a fist held this long counts: a hand that closes for a moment on its way to opening
+  /// is a shield (her 0.1.0 (24) log: a short fist then an open palm gave a fireball, the shield came 0.4 s late)
+  static let fistHoldForFire: Double = 0.4
+  /// two fist detections further apart than this start a new fist
+  static let fistGap: Double = 0.3
   /// a throw: the hand moves at least this far (meters, sideways at arm's length) at this speed (m/s)
   /// within `throwWindow` seconds; a hand that was not a fist just before has to move twice as fast
   static let throwDistance: Float = 0.10, throwSpeed: Float = 0.9, throwWindow: Double = 0.18
@@ -140,6 +145,22 @@ final class Game {
     return m
   }
 
+  /// a picture painted over what is behind it (not added as light), so it still reads over a bright hand
+  static func painted(_ contents: Any, opacity: CGFloat = 1) -> SCNMaterial {
+    let m = additive(contents, opacity: opacity)
+    m.blendMode = .alpha
+    return m
+  }
+
+  /// drawing order of her own spells: after the hand sheet (HandOccluder.order), so her real hand
+  /// can cover the target and what flies at her, but never the spells she casts herself
+  static let overHandOrder = 70
+  static func overHand(_ node: SCNNode) {
+    node.enumerateHierarchy { n, _ in
+      if n.renderingOrder < overHandOrder { n.renderingOrder += overHandOrder }
+    }
+  }
+
   /// a glowing spot that always faces you
   static func glow(_ color: UIColor, size: CGFloat) -> SCNNode {
     let plane = SCNPlane(width: size, height: size)
@@ -155,7 +176,7 @@ final class Game {
     effects.append((node, update))
   }
 
-  private func burst(_ at: simd_float3, _ color: UIColor, count: CGFloat = 300) {
+  private func burst(_ at: simd_float3, _ color: UIColor, count: CGFloat = 300, mine: Bool = true) {
     let ps = SCNParticleSystem()
     ps.particleImage = Game.glowImage(.white)
     ps.particleColor = color
@@ -174,6 +195,7 @@ final class Game {
     let n = SCNNode()
     n.simdPosition = at
     n.addParticleSystem(ps)
+    if mine { Game.overHand(n) }
     scene.rootNode.addChildNode(n)
     n.runAction(.sequence([.wait(duration: 1.2), .removeFromParentNode()]))
   }
@@ -296,8 +318,8 @@ final class Game {
 
   // ---------- spells ----------
   /// a ball of fire: white-hot core, orange glow, flames licking up and a little smoke (FireArt)
-  private func fireballNode(_ color: UIColor) -> SCNNode {
-    FireArt.node(radius: 0.09)
+  private func fireballNode(_ color: UIColor, mine: Bool) -> SCNNode {
+    FireArt.node(radius: 0.09, base: mine ? Game.overHandOrder : 0)
   }
 
   private func castFireball(from origin: simd_float3?, ms: Double? = nil) {
@@ -312,7 +334,7 @@ final class Game {
       let toT = simd_normalize(tc - start)
       if simd_dot(toT, camForward) > cos(Float(35) * .pi / 180) { dir = toT }
     }
-    let node = fireballNode(color)
+    let node = fireballNode(color, mine: true)
     node.simdPosition = start
     lastFireball = node
     var gone: Float = 0
@@ -336,7 +358,7 @@ final class Game {
 
   private func incomingFireball(from start: simd_float3) {
     let color = UIColor(red: 1, green: 0.35, blue: 0.16, alpha: 1)
-    let node = fireballNode(color)
+    let node = fireballNode(color, mine: false)
     node.simdPosition = start
     addEffect(node) { [weak self] dt in
       guard let self = self else { return false }
@@ -348,7 +370,7 @@ final class Game {
       node.simdScale = simd_float3(repeating: k)
       if d < 0.75 {
         if Game.now() < self.shieldUntil {
-          self.burst(node.simdPosition, UIColor(red: 0.8, green: 0.89, blue: 1, alpha: 1))
+          self.burst(node.simdPosition, UIColor(red: 0.8, green: 0.89, blue: 1, alpha: 1), mine: false)
           self.hud.shout("擋住了！", color: UIColor(red: 0.8, green: 0.89, blue: 1, alpha: 1), secs: 0.8)
         } else {
           self.hp = max(0, self.hp - Game.targetShot)
@@ -408,6 +430,7 @@ final class Game {
     return (n.simdWorldPosition, rig.simdConvertPosition(n.simdPosition + right * Game.shieldRing * n.simdScale.x, to: nil))
   }
   private weak var shieldNode: SCNNode?
+  static let shieldOrder = 90
 
   /// for the log and the Mac test: the drawing order of the shield and the last fireball against the hand sheet
   /// (drawn later = in front of her hand)
@@ -421,6 +444,37 @@ final class Game {
     return "(hand sheet \(HandOccluder.order), shield \(orders(shieldNode)), fireball \(orders(lastFireball)))"
   }
   private weak var lastFireball: SCNNode?
+  /// where her hand was in the last detection, for the occlusion log
+  private var lastHandAt: simd_float3?
+
+  /// For the play log, right after a cast: is the spell drawn after the hand sheet (so her hand cannot cover it),
+  /// its drawing order, and how far it and her hand are from the camera.
+  func occlusionInfo(_ what: String) -> [String: Any]? {
+    let node: SCNNode?
+    switch what {
+    case "fireball": node = lastFireball
+    case "shield": node = shieldNode
+    case "laser": node = beamOn ? beam : nil
+    default: return nil
+    }
+    guard let n = node else { return nil }
+    var o: [Int] = []
+    n.enumerateHierarchy { c, _ in if c.geometry != nil || c.particleSystems?.isEmpty == false { o.append(c.renderingOrder) } }
+    let lo = o.min() ?? 0, hi = o.max() ?? 0
+    func r2(_ x: Float) -> Double { (Double(x) * 100).rounded() / 100 }
+    var out: [String: Any] = [
+      "what": what, "order": "\(lo)...\(hi)", "handSheetOrder": HandOccluder.order,
+      "inFrontOfHand": lo > HandOccluder.order,
+    ]
+    if what == "shield" {
+      // drawn far away so both eyes agree; what counts for her eyes is where the palm is
+      out["drawnAt"] = r2(simd_distance(n.simdWorldPosition, camPos))
+    } else {
+      out["dist"] = r2(simd_distance(n.simdWorldPosition, camPos))
+    }
+    if let h = lastHandAt { out["handDist"] = r2(simd_distance(h, camPos)) }
+    return out
+  }
 
   private func raiseShield(center: simd_float3? = nil, edge: simd_float3? = nil, ms: Double? = nil) {
     let t = Game.now()
@@ -441,7 +495,8 @@ final class Game {
     let side = CGFloat(Game.shieldRing * 2)
     func layer(_ img: UIImage, _ op: CGFloat, _ order: Int) -> SCNNode {
       let plane = SCNPlane(width: side, height: side)
-      let m = Game.additive(img, opacity: op)
+      // painted on, not added as light: added light washed out to pale pink on her bright hand (Mac test, 0.1.0 (24))
+      let m = Game.painted(img, opacity: op)
       m.diffuse.mipFilter = .linear
       plane.materials = [m]
       let n = SCNNode(geometry: plane)
@@ -449,13 +504,13 @@ final class Game {
       spin.addChildNode(n)
       return n
     }
-    _ = layer(art.disc, 1, 60)
-    let band = layer(art.band, 0.95, 61)
-    let star = layer(art.star, 0.85, 62)
+    _ = layer(art.disc, 1, Game.shieldOrder)
+    let band = layer(art.band, 0.95, Game.shieldOrder + 1)
+    let star = layer(art.star, 0.85, Game.shieldOrder + 2)
     let raisedAt = t
     // drawn last and over everything: it is far away only so both eyes agree, it is still in front of the target
     shield.enumerateHierarchy { n, _ in
-      if n.renderingOrder < 60 { n.renderingOrder = 60 }
+      if n.renderingOrder < Game.shieldOrder { n.renderingOrder = Game.shieldOrder }
       n.geometry?.materials.forEach { $0.readsFromDepthBuffer = false; $0.writesToDepthBuffer = false }
     }
     let place = { [weak self] in
@@ -498,6 +553,7 @@ final class Game {
     beam.addChildNode(tip)
     beam.addChildNode(beamHit)
     beam.isHidden = true
+    Game.overHand(beam)
     scene.rootNode.addChildNode(beam)
   }
 
@@ -579,6 +635,12 @@ final class Game {
   /// last time a fist counted (2 of the last 4 detections), and where
   private var fistSeenAt: Double = -10
   private var fistSeenPos: simd_float3?
+  /// when the fist now held first counted
+  private var fistSince: Double = -10
+  /// a fist held long enough to fire when it opens, and seen recently enough
+  private func fistReady(_ t: Double) -> Bool {
+    t - fistSeenAt <= Game.fistOpenWithin && fistSeenAt - fistSince >= Game.fistHoldForFire
+  }
   /// open palm detections in a row
   private var palmRun = 0
   /// the palm that just threw a fireball raises no shield at once; kept open `shieldAfterFire` longer, it does
@@ -596,6 +658,7 @@ final class Game {
                    ("fist", UIColor(red: 1, green: 0.6, blue: 0.2, alpha: 1)),
                    ("palm", UIColor(red: 0.44, green: 0.66, blue: 1, alpha: 1))] {
       let g = Game.glow(c, size: 0.07)
+      Game.overHand(g)
       g.isHidden = true
       scene.rootNode.addChildNode(g)
       chargeGlows[k] = g
@@ -639,6 +702,7 @@ final class Game {
     let votes = recent.filter { $0 == kind }.count
     let agreed = votes >= Game.voteNeed
     palmRun = h.palm && h.aim == nil ? palmRun + 1 : 0
+    if let at = h.palmAt ?? h.fistAt ?? h.handAt { lastHandAt = at }
     if !recent.contains("palm") { palmUsed = false }
     if h.aim != nil {
       trail.removeAll() // a pointing hand aims the laser; its moves are not throws
@@ -675,6 +739,7 @@ final class Game {
     if h.fist {
       // a fist only gets ready: the fireball goes when the hand opens or throws
       if recent.filter({ $0 == "fist" }).count >= 2 {
+        if t - fistSeenAt > Game.fistGap { fistSince = t }
         fistSeenAt = t
         fistSeenPos = h.fistAt ?? h.handAt
       }
@@ -682,7 +747,7 @@ final class Game {
       return
     }
     // fireball, way 2: the fist opens (2 open palm detections in a row, within a second of the fist)
-    if h.palm && palmRun >= 2 && t - fistSeenAt <= Game.fistOpenWithin && t >= fireCoolUntil {
+    if h.palm && palmRun >= 2 && fistReady(t) && t >= fireCoolUntil {
       fireCoolUntil = t + Game.fireCooldown
       let ms = castMs("palm")
       let from = fistSeenPos ?? h.handAt
@@ -694,7 +759,7 @@ final class Game {
       castFireball(from: from, ms: ms)
       return
     }
-    if h.palm && t - fistSeenAt <= Game.fistOpenWithin {
+    if h.palm && fistReady(t) {
       // opening: one more detection decides it is a fireball, not a shield
       showCharge("fist", at: fistSeenPos ?? h.handAt, votes: 3)
       return
@@ -713,7 +778,7 @@ final class Game {
       }
       return
     }
-    if t - fistSeenAt <= Game.fistOpenWithin {
+    if fistReady(t) {
       // between fist and open hand the picture is often unclear: keep the fireball ready
       showCharge("fist", at: fistSeenPos, votes: 2)
       return

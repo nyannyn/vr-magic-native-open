@@ -18,6 +18,9 @@ struct HandResult {
   /// when the camera took the picture, and when detection finished (CACurrentMediaTime clock)
   let frameT: CFTimeInterval
   let doneT: CFTimeInterval
+  /// the camera when the picture was taken, and whether ARKit tracked it normally
+  let camera: simd_float4x4
+  let tracked: Bool
 }
 
 /// Runs Apple's hand pose detector on the newest camera picture, off the main thread from start to end:
@@ -61,6 +64,8 @@ final class HandTracker {
     let buffer = frame.capturedImage
     let frameT = frame.timestamp // same clock as CACurrentMediaTime
     let cam = CameraGeometry(frame)
+    var tracked = false
+    if case .normal = frame.camera.trackingState { tracked = true }
     let w = CGFloat(CVPixelBufferGetWidth(buffer)), h = CGFloat(CVPixelBufferGetHeight(buffer))
     let aspect = h > 0 ? w / h : 4.0 / 3.0
     queue.async { [weak self] in
@@ -88,7 +93,7 @@ final class HandTracker {
         self.rate = self.rate == 0 ? r : self.rate * 0.9 + r * 0.1
       }
       self.lastDone = t1
-      self.box.append(HandResult(hands: hands, seen: all.count, intent: intent, frameT: frameT, doneT: t1))
+      self.box.append(HandResult(hands: hands, seen: all.count, intent: intent, frameT: frameT, doneT: t1, camera: cam.transform, tracked: tracked))
       if self.box.count > 8 { self.box.removeFirst(self.box.count - 8) }
       self.busy = false
       self.lock.unlock()

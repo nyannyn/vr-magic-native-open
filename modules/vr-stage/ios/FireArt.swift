@@ -92,8 +92,10 @@ enum FireArt {
     }
   }
 
-  /// a fireball about `radius` meters round (its flames reach about 1.5 times higher), always facing you
-  static func node(radius r: CGFloat = 0.09) -> SCNNode {
+  /// a fireball about `radius` meters round (its flames reach about 1.5 times higher), always facing you.
+  /// `base` lifts its drawing order: her own fireballs are drawn after the hand sheet so her hand never covers them.
+  /// The ball and the big flame are painted on (not added as light), so they still read over a bright hand.
+  static func node(radius r: CGFloat = 0.09, base: Int = 0) -> SCNNode {
     let a = art
     let n = SCNNode()
     let face = SCNNode() // turns to face you, so the flames always rise up the view
@@ -110,7 +112,7 @@ enum FireArt {
       p.materials = [m]
       let q = SCNNode(geometry: p)
       q.simdPosition = simd_float3(0, Float(y), 0)
-      q.renderingOrder = order
+      q.renderingOrder = base + order
       face.addChildNode(q)
       return q
     }
@@ -119,10 +121,10 @@ enum FireArt {
     let up = fh * (0.5 - ballY / size.height) * -1
     _ = plane(a.smoke, w: r * 4, h: r * 4, y: r * 0.6, add: false, order: 8)
     _ = plane(a.glow, w: r * 3.2, h: r * 3.2, y: 0, add: true, order: 9)
-    let big = plane(a.flame, w: fw, h: fh, y: up, add: true, order: 10)
+    let big = plane(a.flame, w: fw, h: fh, y: up, add: false, order: 10)
     let small = plane(a.flame, w: fw * 0.8, h: fh * 0.8, y: up * 0.8, add: true, order: 11)
     small.simdScale.x = -1 // mirrored, so the two sets of tongues don't line up
-    _ = plane(a.core, w: r * 1.5, h: r * 1.5, y: 0, add: true, order: 12)
+    _ = plane(a.core, w: r * 1.5, h: r * 1.5, y: 0, add: false, order: 12)
     // flicker: the flames stretch and sway a little, out of step with each other
     let t0 = Double.random(in: 0...10)
     n.runAction(.repeatForever(.customAction(duration: 1) { _, _ in

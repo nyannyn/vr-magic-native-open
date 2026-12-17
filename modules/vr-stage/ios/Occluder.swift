@@ -62,8 +62,11 @@ final class HandOccluder {
   /// Where the shield is, so her hand never hides it: the shield is held in front of the palm, and the hand
   /// sheet must not cover it (her 0.1.0 (22) screenshots: the circle behind her hand). `center` and `edge` are
   /// world points of the shield's middle and rim; nil when it is down. Call after placing `node`.
+  /// whether a keep-out circle is set now (for the play log)
+  private(set) var keepOutOn = false
   func keepOut(center: simd_float3?, edge: simd_float3?) {
     var v = SCNVector4(0, 0, 0, 0)
+    defer { keepOutOn = v.z > 0 }
     if let s = shape, let c = center, let e = edge {
       let inv = node.simdWorldTransform.inverse
       func pic(_ p: simd_float3) -> simd_float2? {
