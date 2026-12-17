@@ -1306,11 +1306,15 @@ final class Game {
     moveMonster(dt)
     updateBags()
     updateBeam(dt)
+    // an effect can start another one while it runs (a fireball knocking the bag off, striking a wall): those land
+    // in `effects` during the loop and are kept, not dropped by the reassignment (they were before 12-17 (31))
+    let running = effects
+    effects = []
     var keep: [(SCNNode, (Float) -> Bool)] = []
-    for e in effects {
+    for e in running {
       if e.1(dt) { keep.append(e) } else { e.0.removeFromParentNode() }
     }
-    effects = keep
+    effects = keep + effects
     hudT += dt
     if hudT > 0.12 { hudT = 0; drawHud() }
   }
