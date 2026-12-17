@@ -314,6 +314,7 @@ final class Game {
     }
     let node = fireballNode(color)
     node.simdPosition = start
+    lastFireball = node
     var gone: Float = 0
     haptic.impactOccurred()
     hud.shout("火球", color: color, secs: 0.6)
@@ -407,6 +408,19 @@ final class Game {
     return (n.simdWorldPosition, rig.simdConvertPosition(n.simdPosition + right * Game.shieldRing * n.simdScale.x, to: nil))
   }
   private weak var shieldNode: SCNNode?
+
+  /// for the log and the Mac test: the drawing order of the shield and the last fireball against the hand sheet
+  /// (drawn later = in front of her hand)
+  var occlusionNote: String {
+    func orders(_ n: SCNNode?) -> String {
+      guard let n = n else { return "-" }
+      var o: [Int] = []
+      n.enumerateHierarchy { c, _ in if c.geometry != nil { o.append(c.renderingOrder) } }
+      return o.isEmpty ? "-" : "\(o.min()!)...\(o.max()!)"
+    }
+    return "(hand sheet \(HandOccluder.order), shield \(orders(shieldNode)), fireball \(orders(lastFireball)))"
+  }
+  private weak var lastFireball: SCNNode?
 
   private func raiseShield(center: simd_float3? = nil, edge: simd_float3? = nil, ms: Double? = nil) {
     let t = Game.now()

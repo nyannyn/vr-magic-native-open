@@ -767,6 +767,7 @@ func fireballLook() {
   if p[top] < 150 || p[top] <= p[top + 2] { aimProblems.append("fireball look: no flame above the ball") }
 }
 fireballLook()
+handInFrontTest()
 
 if !aimProblems.isEmpty { print("FAIL: aim"); aimProblems.forEach { print("  ", $0) } }
 
@@ -792,3 +793,182 @@ enc.outputFormatting = [.prettyPrinted, .sortedKeys]
 try? enc.encode(results).write(to: outDir.appendingPathComponent("report.json"))
 print("done:", results.count, "photos;", results.filter { $0.pass == false }.count, "failed")
 if results.contains(where: { $0.pass == false }) || !aimProblems.isEmpty { exit(1) }
+
+/// A camera picture as ARKit gives it (420f), a person mask and a person depth, all made from a function of the
+/// picture point (0...1, top left): colour, whether a near person (her hand) is there, and its depth.
+func cameraBuffers(W: Int, H: Int, color: (Double, Double) -> (Double, Double, Double), hand: (Double, Double) -> Bool, handDepth: Float)
+  -> (picture: CGImage, pic: CVPixelBuffer, mask: CVPixelBuffer, depth: CVPixelBuffer)? {
+  let attrs: [CFString: Any] = [kCVPixelBufferMetalCompatibilityKey: true, kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any]]
+  func buffer(_ w: Int, _ h: Int, _ f: OSType) -> CVPixelBuffer? {
+    var b: CVPixelBuffer?
+    CVPixelBufferCreate(nil, w, h, f, attrs as CFDictionary, &b)
+    return b
+  }
+  guard let pic = buffer(W, H, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange), let mask = buffer(160, 120, kCVPixelFormatType_OneComponent8),
+        let depth = buffer(160, 120, kCVPixelFormatType_DepthFloat32),
+        let ctx = CGContext(data: nil, width: W, height: H, bitsPerComponent: 8, bytesPerRow: W * 4, space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+  let rgba = ctx.data!.assumingMemoryBound(to: UInt8.self)
+  for y in 0..<H { for x in 0..<W {
+    let c = color((Double(x) + 0.5) / Double(W), (Double(y) + 0.5) / Double(H))
+    let o = (y * W + x) * 4
+    rgba[o] = UInt8(c.0); rgba[o + 1] = UInt8(c.1); rgba[o + 2] = UInt8(c.2); rgba[o + 3] = 255
+  } }
+  guard let picture = ctx.makeImage() else { return nil }
+  CVPixelBufferLockBaseAddress(pic, [])
+  let yRow = CVPixelBufferGetBytesPerRowOfPlane(pic, 0), cRow = CVPixelBufferGetBytesPerRowOfPlane(pic, 1)
+  let yp = CVPixelBufferGetBaseAddressOfPlane(pic, 0)!.assumingMemoryBound(to: UInt8.self)
+  let cp = CVPixelBufferGetBaseAddressOfPlane(pic, 1)!.assumingMemoryBound(to: UInt8.self)
+  func px(_ x: Int, _ y: Int) -> (Double, Double, Double) {
+    let o = (y * W + x) * 4
+    return (Double(rgba[o]), Double(rgba[o + 1]), Double(rgba[o + 2]))
+  }
+  for y in 0..<H { for x in 0..<W {
+    let (r, g, b) = px(x, y)
+    yp[y * yRow + x] = UInt8(max(0, min(255, (0.299 * r + 0.587 * g + 0.114 * b).rounded())))
+  } }
+  for y in 0..<(H / 2) { for x in 0..<(W / 2) {
+    let (r, g, b) = px(x * 2, y * 2)
+    cp[y * cRow + x * 2] = UInt8(max(0, min(255, (128 - 0.168736 * r - 0.331264 * g + 0.5 * b).rounded())))
+    cp[y * cRow + x * 2 + 1] = UInt8(max(0, min(255, (128 + 0.5 * r - 0.418688 * g - 0.081312 * b).rounded())))
+  } }
+  CVPixelBufferUnlockBaseAddress(pic, [])
+  CVPixelBufferLockBaseAddress(mask, []); CVPixelBufferLockBaseAddress(depth, [])
+  let mRow = CVPixelBufferGetBytesPerRow(mask), dRow = CVPixelBufferGetBytesPerRow(depth)
+  let mp = CVPixelBufferGetBaseAddress(mask)!.assumingMemoryBound(to: UInt8.self)
+  let dp = CVPixelBufferGetBaseAddress(depth)!
+  for y in 0..<120 { for x in 0..<160 {
+    let on = hand((Double(x) + 0.5) / 160, (Double(y) + 0.5) / 120)
+    mp[y * mRow + x] = on ? 255 : 0
+    dp.advanced(by: y * dRow + x * 4).assumingMemoryBound(to: Float.self).pointee = on ? handDepth : 3
+  } }
+  CVPixelBufferUnlockBaseAddress(mask, []); CVPixelBufferUnlockBaseAddress(depth, [])
+  return (picture, pic, mask, depth)
+}
+
+/// The phone's own way of drawing, with her hand in front of the camera: the game's real scene (camera picture
+/// as the background, the hand sheet from ARKit's person mask, the real shield and the real fireball raised by
+/// hand gestures), drawn by SceneKit as one eye draws it (the lens bending that comes after is left out).
+/// Each spell is measured by how much it changes the picture where it is, with the hand sheet on and off:
+/// if the hand covers it, it changes almost nothing with the sheet on.
+func handInFrontTest() {
+  guard let device = device else { return }
+  let W = 640, H = 480
+  // a bright hand filling the middle of the view (skin under a lobby's lights), a dark room around it
+  let handR = 0.3
+  let inHand = { (u: Double, v: Double) in hypot((u - 0.5) * Double(W) / Double(H), v - 0.5) < handR }
+  guard let bufs = cameraBuffers(W: W, H: H, color: { u, v in inHand(u, v) ? (236, 196, 172) : (45, 45, 50) }, hand: inHand, handDepth: 0.45) else {
+    aimProblems.append("hand in front: no buffers"); return
+  }
+  let fy = Float(H) / 2 / tan(fovY * .pi / 360)
+  func project(_ p: simd_float3) -> CGPoint { CGPoint(x: CGFloat(Float(W) / 2 + fy * p.x / -p.z), y: CGFloat(Float(H) / 2 - fy * p.y / -p.z)) }
+
+  func setup() -> (Game, SCNNode, HandOccluder, SCNRenderer) {
+    let game = Game()
+    game.scene.background.contents = bufs.picture
+    let cam = SCNNode(); cam.camera = SCNCamera()
+    cam.camera?.fieldOfView = CGFloat(fovY); cam.camera?.zNear = 0.01; cam.camera?.zFar = 100
+    game.scene.rootNode.addChildNode(cam)
+    game.camera = cam.simdWorldTransform
+    game.update(dt: 1 / 60)
+    let occ = HandOccluder(device: device)
+    occ.setCamera(intrinsics: simd_float3x3(columns: (simd_float3(fy, 0, 0), simd_float3(0, fy, 0), simd_float3(Float(W) / 2, Float(H) / 2, 1))),
+                  size: CGSize(width: W, height: H))
+    occ.node.simdWorldTransform = cam.simdWorldTransform
+    game.scene.rootNode.addChildNode(occ.node)
+    occ.show(picture: bufs.pic, mask: bufs.mask, depth: bufs.depth)
+    let r = SCNRenderer(device: device, options: nil)
+    r.scene = game.scene; r.pointOfView = cam
+    return (game, cam, occ, r)
+  }
+  func shot(_ r: SCNRenderer) -> [UInt8] {
+    guard let img = r.snapshot(atTime: 0, with: CGSize(width: W, height: H), antialiasingMode: .none).cgImage,
+          let c = CGContext(data: nil, width: W, height: H, bitsPerComponent: 8, bytesPerRow: W * 4, space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return [] }
+    c.draw(img, in: CGRect(x: 0, y: 0, width: W, height: H))
+    return Array(UnsafeBufferPointer(start: c.data!.assumingMemoryBound(to: UInt8.self), count: W * H * 4))
+  }
+  /// mean colour change between two pictures over the points `at` (pixels)
+  func change(_ a: [UInt8], _ b: [UInt8], _ at: [(Int, Int)]) -> Double {
+    guard a.count == b.count, !a.isEmpty else { return 0 }
+    var s = 0.0, n = 0.0
+    for (x, y) in at where x >= 0 && y >= 0 && x < W && y < H {
+      let o = (y * W + x) * 4
+      for k in 0..<3 { s += abs(Double(a[o + k]) - Double(b[o + k])) }
+      n += 3
+    }
+    return s / max(1, n)
+  }
+  func disc(_ c: CGPoint, _ r0: CGFloat, _ r1: CGFloat) -> [(Int, Int)] {
+    var out: [(Int, Int)] = []
+    for y in Int(c.y - r1)...Int(c.y + r1) { for x in Int(c.x - r1)...Int(c.x + r1) {
+      let d = hypot(CGFloat(x) - c.x, CGFloat(y) - c.y)
+      if d >= r0 && d <= r1 && inHand((Double(x) + 0.5) / Double(W), (Double(y) + 0.5) / Double(H)) { out.append((x, y)) }
+    } }
+    return out
+  }
+  var saved: [String: [UInt8]] = [:]
+  func measure(_ what: String, cast: (Game) -> CGPoint?, area: (CGPoint) -> [(Int, Int)], log: (Game, HandOccluder) -> String) {
+    let (game, _, occ, r) = setup()
+    let base = shot(r)
+    occ.node.isHidden = true
+    let baseBare = shot(r)
+    occ.node.isHidden = false
+    guard let at = cast(game) else { aimProblems.append("hand in front: no \(what)"); return }
+    let sw = game.shieldWorld
+    occ.keepOut(center: sw?.center, edge: sw?.edge)
+    let with = shot(r)
+    occ.node.isHidden = true
+    let bare = shot(r)
+    let pts = area(at)
+    let seen = change(with, base, pts), alone = change(bare, baseBare, pts)
+    let share = alone > 0 ? seen / alone : 0
+    print(String(format: "hand in front: %@ over her hand changes the picture %.1f levels with the hand sheet, %.1f without (%.0f%% shows) %@",
+                 what, seen, alone, share * 100, log(game, occ)))
+    if alone < 8 { aimProblems.append(String(format: "hand in front: the %@ barely shows on a bright hand even with no hand sheet (%.1f levels)", what, alone)) }
+    if share < 0.7 { aimProblems.append(String(format: "hand in front: her hand covers the %@ (%.0f%% shows)", what, share * 100)) }
+    saved[what] = with
+  }
+  // the shield: an open palm held in the middle of the view, at arm's length
+  measure("shield", cast: { game in
+    var h = HandIntent()
+    h.palm = true; h.palmAt = simd_float3(0, 0, -0.45); h.palmEdgeAt = simd_float3(0.11, 0, -0.45)
+    h.handAt = h.palmAt; h.handSize = 0.15
+    for _ in 0..<4 { clockT += 1.0 / 30; game.hands(h); game.update(dt: 1 / 30) }
+    clockT += 0.3; game.update(dt: 0.3) // fully open
+    guard let sw = game.shieldWorld else { return nil }
+    return project(sw.center)
+  }, area: { c in disc(c, 30, 95) }, log: { game, _ in game.occlusionNote })
+  // the fireball: a fist held, then opened; looked at the moment it leaves the hand
+  measure("fireball", cast: { game in
+    var f = HandIntent()
+    f.fist = true; f.fistAt = simd_float3(0, 0, -0.45); f.handAt = f.fistAt; f.handSize = 0.12
+    for _ in 0..<20 { clockT += 1.0 / 30; game.hands(f); game.update(dt: 1 / 30) }
+    var p = HandIntent()
+    p.palm = true; p.palmAt = f.fistAt; p.palmEdgeAt = simd_float3(0.11, 0, -0.45); p.handAt = f.fistAt; p.handSize = 0.12
+    for _ in 0..<6 {
+      clockT += 1.0 / 30; game.hands(p)
+      if ((game.debugState["counts"] as? [String: Int])?["fireball"] ?? 0) > 0 { break }
+      game.update(dt: 1 / 30)
+    }
+    guard ((game.debugState["counts"] as? [String: Int])?["fireball"] ?? 0) > 0 else { return nil }
+    game.update(dt: 1 / 240) // just out of the hand
+    return project(simd_float3(0, 0, -0.45))
+  }, area: { c in disc(c, 0, 45) }, log: { game, _ in game.occlusionNote })
+  if let s = saved["shield"] ?? saved["fireball"] {
+    let data = Data(s)
+    if let prov = CGDataProvider(data: data as CFData),
+       let img = CGImage(width: W, height: H, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: W * 4, space: CGColorSpaceCreateDeviceRGB(),
+                         bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: prov, decode: nil, shouldInterpolate: false, intent: .defaultIntent) {
+      try? UIImage(cgImage: img).pngData()?.write(to: outDir.appendingPathComponent("hand-shield.png"))
+    }
+  }
+  if let s = saved["fireball"] {
+    let data = Data(s)
+    if let prov = CGDataProvider(data: data as CFData),
+       let img = CGImage(width: W, height: H, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: W * 4, space: CGColorSpaceCreateDeviceRGB(),
+                         bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: prov, decode: nil, shouldInterpolate: false, intent: .defaultIntent) {
+      try? UIImage(cgImage: img).pngData()?.write(to: outDir.appendingPathComponent("hand-fireball.png"))
+    }
+  }
+}
