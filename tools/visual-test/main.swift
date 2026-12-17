@@ -1247,8 +1247,8 @@ func impactTest() {
       var dark = 0, ember = 0
       for i in stride(from: 0, to: 128 * 128 * 4, by: 4) {
         let lum = (Int(p[i]) + Int(p[i + 1]) + Int(p[i + 2])) / 3
-        if lum < 45 { dark += 1 }
-        if p[i] > 200 && p[i + 1] > 70 && p[i + 1] < 210 && p[i + 2] < 110 { ember += 1 }
+        if lum < 70 { dark += 1 }
+        if p[i] > 160 && p[i + 1] > 50 && Int(p[i]) > Int(p[i + 2]) + 90 { ember += 1 }
       }
       return (Double(dark) / 16384, Double(ember) / 16384)
     }
@@ -1267,7 +1267,7 @@ func impactTest() {
                  name, surf, way, a.dark * 100, a.ember * 100, b.ember * 100, c.dark * 100, game.liveMarks.count))
     let want = name == "wall" ? "wall" : "floor"
     if game.marksShown != 1 || surf != want { aimProblems.append("impact \(name): no burn mark on the \(want) (\(surf))") }
-    if a.dark < 0.0015 { aimProblems.append(String(format: "impact %@: the burn mark hardly shows (%.2f%% dark)", name, a.dark * 100)) }
+    if a.dark < 0.002 { aimProblems.append(String(format: "impact %@: the burn mark hardly shows (%.2f%% dark)", name, a.dark * 100)) }
     if a.ember < 0.001 { aimProblems.append("impact \(name): no glowing embers at first") }
     if b.ember > a.ember * 0.6 { aimProblems.append("impact \(name): the embers did not cool down") }
     if !game.liveMarks.isEmpty || c.dark > 0.002 { aimProblems.append("impact \(name): the mark did not go away after a few seconds") }

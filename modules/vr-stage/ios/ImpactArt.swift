@@ -82,9 +82,9 @@ enum ImpactArt {
       let mid = CGPoint(x: size.width / 2, y: size.height / 2)
       let cs = CGColorSpaceCreateDeviceRGB()
       // a soft sooty halo, darkest in the middle
-      let soot = CGGradient(colorsSpace: cs, colors: [UIColor(white: 0.03, alpha: 0.97).cgColor, UIColor(white: 0.06, alpha: 0.88).cgColor,
-                                                      UIColor(white: 0.1, alpha: 0.5).cgColor, UIColor(white: 0.12, alpha: 0).cgColor] as CFArray,
-                                locations: [0, 0.4, 0.7, 1])!
+      let soot = CGGradient(colorsSpace: cs, colors: [UIColor(white: 0.02, alpha: 1).cgColor, UIColor(white: 0.04, alpha: 1).cgColor,
+                                                      UIColor(white: 0.08, alpha: 0.85).cgColor, UIColor(white: 0.12, alpha: 0).cgColor] as CFArray,
+                                locations: [0, 0.45, 0.72, 1])!
       c.drawRadialGradient(soot, startCenter: mid, startRadius: 0, endCenter: mid, endRadius: size.width * 0.48, options: [])
       // uneven blobs of soot spray around the edge
       var rnd = Rand(s: 99)
