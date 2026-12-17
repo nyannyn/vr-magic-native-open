@@ -1014,8 +1014,19 @@ func handInFrontTest() {
   }
 }
 
-/// The practice monster (12-17): it shows up red enough on screen for the phone's own "can the eyes see it" check,
+/// The practice monster (12-17, a fried chicken cutlet since then): its golden brown shows up for the phone's own "can the eyes see it" check,
 /// stands still for a moment after it appears, then hops around its spot without coming closer than 1 m.
+/// share of a 64 x 32 copy of a picture with the cutlet's golden brown, as the phone counts it
+func goldShare(_ img: UIImage) -> Double {
+  guard let cg = img.cgImage, let c = CGContext(data: nil, width: 64, height: 32, bitsPerComponent: 8, bytesPerRow: 256,
+                                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return 0 }
+  c.draw(cg, in: CGRect(x: 0, y: 0, width: 64, height: 32))
+  let p = c.data!.assumingMemoryBound(to: UInt8.self)
+  var n = 0
+  for i in stride(from: 0, to: 64 * 32 * 4, by: 4) where CutletArt.isGold(p[i], p[i + 1], p[i + 2]) { n += 1 }
+  return Double(n) / Double(64 * 32)
+}
+
 func monsterTest() {
   guard let device = device else { return }
   let game = Game()
@@ -1034,23 +1045,16 @@ func monsterTest() {
   r.scene = game.scene; r.pointOfView = cam
   let img = r.snapshot(atTime: 0, with: CGSize(width: 480, height: 360), antialiasingMode: .multisampling4X)
   try? img.pngData()?.write(to: outDir.appendingPathComponent("monster.png"))
-  var red = 0.0
-  if let cg = img.cgImage, let c = CGContext(data: nil, width: 64, height: 32, bitsPerComponent: 8, bytesPerRow: 256,
-                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
-    c.draw(cg, in: CGRect(x: 0, y: 0, width: 64, height: 32))
-    let p = c.data!.assumingMemoryBound(to: UInt8.self)
-    var n = 0
-    for i in stride(from: 0, to: 64 * 32 * 4, by: 4) where CutletArt.isGold(p[i], p[i + 1], p[i + 2]) { n += 1 }
-    red = Double(n) / Double(64 * 32)
-  }
+  let red = goldShare(img)
   // a close look, for people to see what it looks like
   let near = SCNNode(); near.camera = SCNCamera(); near.camera?.zNear = 0.01
   near.simdPosition = game.targetCenter + simd_float3(0, 0.05, 0.45)
   near.look(at: SCNVector3(game.targetCenter))
   game.scene.rootNode.addChildNode(near)
   r.pointOfView = near
-  try? r.snapshot(atTime: 0, with: CGSize(width: 400, height: 400), antialiasingMode: .multisampling4X).pngData()?
-    .write(to: outDir.appendingPathComponent("monster-close.png"))
+  let close1 = r.snapshot(atTime: 0, with: CGSize(width: 400, height: 400), antialiasingMode: .multisampling4X)
+  try? close1.pngData()?.write(to: outDir.appendingPathComponent("monster-close.png"))
+  let closeGold = goldShare(close1)
   near.removeFromParentNode()
   r.pointOfView = cam
   var farthest: Float = 0, nearest: Float = 99, moved: Float = 0
@@ -1062,10 +1066,8 @@ func monsterTest() {
     farthest = max(farthest, simd_distance(p * simd_float3(1, 0, 1), simd_float3(0, 0, -1.4)))
     nearest = min(nearest, simd_length(simd_float2(p.x, p.z)))
   }
-  print(String(format: "monster: red share %.1f%%, moved %.2f m in its first second, %.2f m in 8 s, at most %.2f m from its spot, nearest %.2f m",
+  print(String(format: "monster: golden share %.1f%%, moved %.2f m in its first second, %.2f m in 8 s, at most %.2f m from its spot, nearest %.2f m",
                red * 100, calm, moved, farthest, nearest))
-  // the phone's own check only judges when the plain picture has at least 0.2% red (a far, small monster may not)
-  if red < 0.001 { aimProblems.append(String(format: "monster: too little red on screen for the eyes check (%.1f%%)", red * 100)) }
   if calm > 0.01 { aimProblems.append("monster: it moved before its calm moment was over") }
   if moved < 0.5 { aimProblems.append(String(format: "monster: it hardly moved (%.2f m in 8 s)", moved)) }
   if farthest > Game.monsterRoam + 0.05 { aimProblems.append(String(format: "monster: it wandered %.2f m from its spot", farthest)) }
@@ -1083,8 +1085,17 @@ func monsterTest() {
   game.camera = near2.simdWorldTransform
   game.update(dt: 1 / 600)
   r.pointOfView = near2
-  try? r.snapshot(atTime: 0, with: CGSize(width: 400, height: 400), antialiasingMode: .multisampling4X).pngData()?
-    .write(to: outDir.appendingPathComponent("monster-nobag-close.png"))
+  let close2 = r.snapshot(atTime: 0, with: CGSize(width: 400, height: 400), antialiasingMode: .multisampling4X)
+  try? close2.pngData()?.write(to: outDir.appendingPathComponent("monster-nobag-close.png"))
   near2.removeFromParentNode()
-  print("monster: bag knocked off, bagged now \(game.monsterBagged)")
+  r.pointOfView = cam
+  let farGold = goldShare(r.snapshot(atTime: 0, with: CGSize(width: 480, height: 360), antialiasingMode: .multisampling4X))
+  let nobagGold = goldShare(close2)
+  print(String(format: "monster: golden share close up %.1f%% in the bag, %.1f%% without; far away %.2f%% in the bag, %.2f%% without",
+               closeGold * 100, nobagGold * 100, red * 100, farGold * 100))
+  // the phone's own check only judges when the plain picture has at least 0.2% of its golden brown, so it at least
+  // has to find it close up (far off and in the bag, the cutlet is only a few pixels of a 64 x 32 copy)
+  if closeGold < 0.03 || nobagGold < 0.08 {
+    aimProblems.append(String(format: "monster: too little golden brown for the eyes check (%.1f%% / %.1f%%)", closeGold * 100, nobagGold * 100))
+  }
 }
