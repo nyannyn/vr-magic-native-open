@@ -1218,6 +1218,36 @@ func rhythmTest() {
     let g = game.rhythm?.notes.first(where: { $0.id == n.id })?.grade
     print("rhythm hand path: open palm on the first bomb beat -> \(g?.rawValue ?? "not judged")")
     if g == nil || g == .miss { aimProblems.append("rhythm hand path: an open palm on the beat did not count as a block") }
+    // after (34): the hand opened 1 s early and held through the next bomb beat counts, and the shield is not cast
+    // again and again while it is held
+    var palm = HandIntent()
+    palm.palm = true; palm.palmAt = simd_float3(0, 0, -0.45); palm.palmEdgeAt = simd_float3(0.11, 0, -0.45); palm.handAt = palm.palmAt; palm.handSize = 0.15
+    let none = HandIntent()
+    func step(_ hi: HandIntent) { clockT += 1.0 / 30; game.hands(hi, pictureT: clockT - 0.04); game.update(dt: 1 / 30) }
+    func shields() -> Int { (game.debugState["counts"] as? [String: Int])?["shield"] ?? 0 }
+    if let n2 = game.rhythm?.notes.first(where: { $0.kind == .block && $0.id != n.id && $0.time > clockT + 1.5 }) {
+      while clockT < n2.time - 1.6 { step(none) }
+      while clockT < n2.time - 1.0 { step(none) }
+      let before = shields()
+      while clockT < n2.time + 0.4 { step(palm) }
+      let g2 = game.rhythm?.notes.first(where: { $0.id == n2.id })?.grade
+      let casts = shields() - before
+      print("rhythm hand path: open hand held from 1 s before a bomb beat -> \(g2?.rawValue ?? "not judged"), shield cast \(casts) time(s)")
+      if g2 != .perfect { aimProblems.append("rhythm hand path: an open hand held through the bomb beat did not block (\(g2?.rawValue ?? "-"))") }
+      if casts > 1 { aimProblems.append("rhythm hand path: the shield was cast \(casts) times while the hand stayed open") }
+    }
+    // a fist (with unclear pictures in between, as side on) then the hand opened on a fireball beat: the fireball
+    var fist = HandIntent()
+    fist.fist = true; fist.fistAt = simd_float3(0, 0, -0.45); fist.handAt = fist.fistAt; fist.handSize = 0.12
+    if let n3 = game.rhythm?.notes.first(where: { $0.kind == .fire && $0.time > clockT + 2.5 }) {
+      while clockT < n3.time - 2.0 { step(none) }
+      var k = 0
+      while clockT < n3.time - 0.1 { step(k % 3 == 2 ? none : fist); k += 1 }
+      while clockT < n3.time + 0.4 { step(palm) }
+      let g3 = game.rhythm?.notes.first(where: { $0.id == n3.id })?.grade
+      print("rhythm hand path: fist then open on a fireball beat -> \(g3?.rawValue ?? "not judged")")
+      if g3 == nil || g3 == .miss { aimProblems.append("rhythm hand path: a fist opened on the fireball beat did not count as a fireball") }
+    }
   } else {
     aimProblems.append("rhythm hand path: the song did not start")
   }

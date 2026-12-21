@@ -530,6 +530,10 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   private lazy var shotRenderer: SCNRenderer = {
     let r = SCNRenderer(device: left.device, options: nil)
     r.scene = game.scene
+    // the text and the 節奏模式 rings over the recording too, so the play's pictures show what she saw
+    // (after (34) 12-21 the key moment sheets had none of it)
+    r.overlaySKScene = game.hud.makeScene()
+    game.hud.layout(size: left.bounds.size)
     return r
   }()
   /// nil: not checked yet; true: the renderer's picture matches the AR view's
@@ -537,7 +541,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   private func rendererShot(_ t: CFTimeInterval) -> UIImage? {
     guard let pov = left.pointOfView, left.bounds.width > 0, !arShowsLeft, game.scene.background.contents != nil else { return nil }
     shotRenderer.pointOfView = pov
-    let k = left.contentScaleFactor
+    let k: CGFloat = 1 // the size the text was laid out for
     return shotRenderer.snapshot(atTime: t, with: CGSize(width: left.bounds.width * k, height: left.bounds.height * k), antialiasingMode: .none)
   }
   private func shotPicture(_ t: CFTimeInterval) -> UIImage {

@@ -41,10 +41,20 @@ struct Hand {
     return foldedOthers >= 2 && straightOthers == 0
   }
 
+  /// folded, or (seen side on, where the tip does not come back toward the wrist in the picture) the tip pulled
+  /// in close to its own knuckle
+  func curled(_ tip: Joint, _ pip: Joint, _ mcp: Joint) -> Bool {
+    if folded(tip, pip) { return true }
+    guard let palm = dist(.wrist, .middleMCP), let d = dist(tip, mcp) else { return false }
+    return d < palm * 0.55
+  }
+  private static let fourWithKnuckle: [(Joint, Joint, Joint)] = [(.indexTip, .indexPIP, .indexMCP), (.middleTip, .middlePIP, .middleMCP),
+                                                                 (.ringTip, .ringPIP, .ringMCP), (.littleTip, .littlePIP, .littleMCP)]
+
+  /// 3 of the 4 fingers curled and none straight (after (34) 12-21: fists seen side on often read as nothing)
   var isFist: Bool {
-    guard folded(.indexTip, .indexPIP), folded(.middleTip, .middlePIP) else { return false }
-    return Hand.four.filter { straight($0.0, $0.1) }.isEmpty
-      && Hand.others.filter { folded($0.0, $0.1) }.count >= 2
+    if Hand.four.contains(where: { straight($0.0, $0.1) }) { return false }
+    return Hand.fourWithKnuckle.filter { curled($0.0, $0.1, $0.2) }.count >= 3
   }
 
   var isOpenPalm: Bool {

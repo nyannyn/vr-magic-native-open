@@ -251,6 +251,19 @@ final class Rhythm {
     return judge(i, grade: abs(off) / 1000 <= perfectWindow ? .perfect : .good, offset: off.rounded())
   }
 
+  /// a move held through its beat (an open hand kept up since `since`): Perfect for children, Good for adults
+  /// (raising it on the beat is what gets an adult Perfect)
+  func held(_ kind: Kind, since: Double, now: Double) -> Event? {
+    if finished { return nil }
+    for i in nextJudge..<notes.count {
+      let n = notes[i]
+      if n.time > now { break }
+      guard n.grade == nil, n.kind == kind, since <= n.time, now - n.time <= goodWindow else { continue }
+      return judge(i, grade: level == .kid ? .perfect : .good, offset: ((since - n.time) * 1000).rounded())
+    }
+    return nil
+  }
+
   private func judge(_ i: Int, grade: Grade, offset: Double?) -> Event {
     notes[i].grade = grade
     notes[i].offsetMs = offset

@@ -1266,7 +1266,15 @@ final class Game {
     // 節奏模式: an open palm newly held up counts as a block when the beat asks for one (not the fist opening into a
     // fireball), whether or not a shield is already up
     let palmAgreed = kind == "palm" && votes >= Game.quickNeed
-    if palmAgreed && !prevPalmAgreed && !fistReady(t) { rhythmAct(.block, at: firstSeen["palm"] ?? t) }
+    // 節奏模式: the move due now decides what an open hand means (after (34) 12-21: a fist opened on a fireball
+    // beat was taken for a block, and her fists seen side on often read as nothing)
+    let wants = rhythmWants(t)
+    let fireWanted = wants == .fire && t - fistSeenAt <= Game.rhythmFistWithin
+    if palmAgreed && !prevPalmAgreed && (wants == .block || (!fistReady(t) && !fireWanted)) {
+      rhythmAct(.block, at: firstSeen["palm"] ?? t)
+      palmHeldSince = firstSeen["palm"] ?? t
+    }
+    if palmAgreed { palmLastSeen = t; if palmHeldSince == nil { palmHeldSince = firstSeen["palm"] ?? t } }
     prevPalmAgreed = palmAgreed
     palmRun = h.palm && h.aim == nil ? palmRun + 1 : 0
     if let at = h.palmAt ?? h.fistAt ?? h.handAt { lastHandAt = at; lastHandTime = t }
@@ -1316,7 +1324,7 @@ final class Game {
       return
     }
     // fireball, way 2: the fist opens (2 open palm detections in a row, within a second of the fist)
-    if h.palm && palmRun >= 2 && fistReady(t) && t >= fireCoolUntil {
+    if h.palm && palmRun >= 2 && (fistReady(t) || fireWanted) && wants != .block && t >= fireCoolUntil {
       fireCoolUntil = t + Game.fireCooldown
       let ms = castMs("palm")
       let from = fistSeenPos ?? h.handAt
@@ -1329,12 +1337,16 @@ final class Game {
       castFireball(from: from, ms: ms)
       return
     }
-    if h.palm && fistReady(t) {
+    if h.palm && (fistReady(t) || fireWanted) && wants != .block {
       // opening: one more detection decides it is a fireball, not a shield
       showCharge("fist", at: fistSeenPos ?? h.handAt, votes: 3)
       return
     }
-    if h.palm && t < shieldUntil { moveShield(center: h.palmAt, edge: h.palmEdgeAt) }
+    if h.palm && t < shieldUntil {
+      moveShield(center: h.palmAt, edge: h.palmEdgeAt)
+      // 節奏模式: held open, the shield simply stays up (it was cast again every 0.75 s in (34))
+      if rhythm != nil { shieldUntil = t + Game.rhythmShieldSecs; shieldCoolUntil = shieldUntil + 0.05 }
+    }
     if h.palm {
       // the open hand that just threw a fireball raises no shield until the hand changes (put down, closed or
       // pointing): she asked for that 12-21 after (33), in free play too (it replaces her (22) wish)
@@ -1392,6 +1404,21 @@ final class Game {
   var onRhythmBlip: ((Bool) -> Void)?
   static let rhythmShieldSecs: Double = 0.7, rhythmZapSecs: Double = 0.5, rhythmLeadIn: Double = 3
   private var prevPalmAgreed = false
+  /// 節奏模式: since when the open hand has been held up (picture time), and when it was last seen
+  private var palmHeldSince: Double?
+  private var palmLastSeen: Double = -10
+  /// a fist seen this recently, then an open hand on a fireball beat, is the fireball (no long hold needed)
+  static let rhythmFistWithin: Double = 1.2
+
+  /// the move due around now (within its Good window and a little more for the camera), if any
+  private func rhythmWants(_ t: Double) -> Rhythm.Kind? {
+    guard let r = rhythm else { return nil }
+    for n in r.notes where n.grade == nil {
+      if n.time - t > r.goodWindow + 0.25 { break }
+      if abs(n.time - t) <= r.goodWindow + 0.25 { return n.kind }
+    }
+    return nil
+  }
   private var lastPictureT: Double?
   private var beamStartedAt: Double = 0
   private var crown: SCNNode?
@@ -1444,6 +1471,9 @@ final class Game {
     }
     guard let r = rhythm else { return }
     mp = Game.maxMp // moves cost nothing here: only the timing counts
+    // an open hand held up through a bomb beat blocks it (after (34): she kept it open and got a Miss)
+    if t - palmLastSeen > 0.3 { palmHeldSince = nil }
+    if let since = palmHeldSince, let e = r.held(.block, since: since, now: t) { handle(e, r, t) }
     for e in r.update(t) { handle(e, r, t) }
   }
 
