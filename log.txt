@@ -1,0 +1,4 @@
+   1.50s gesture aimDir=[0.18999999761581421,0.5,-0.85000002384185791] hands=point
+   1.50s gesture aimDir=[] hands=fist
+   1.50s gesture aimDir=[] hands=other
+   1.50s gesture aimDir=[] hands=palm

@@ -1,0 +1,72 @@
+[
+  {
+    "aimDir" : [
+      0.19,
+      0.5,
+      -0.85
+    ],
+    "aimFrom" : [
+      0.1,
+      1.7,
+      -0.39
+    ],
+    "beamOnAtShot" : true,
+    "detectMs" : 689,
+    "expected" : "laser",
+    "fireball" : 0,
+    "hands" : [
+      "point"
+    ],
+    "hit" : 1,
+    "laser" : 1,
+    "pass" : true,
+    "photo" : "pointing_up",
+    "picture" : "pointing_up.png",
+    "shield" : 0
+  },
+  {
+    "beamOnAtShot" : false,
+    "detectMs" : 131.8,
+    "expected" : "fireball",
+    "fireball" : 1,
+    "hands" : [
+      "fist"
+    ],
+    "hit" : 1,
+    "laser" : 0,
+    "pass" : true,
+    "photo" : "thumbs_down",
+    "picture" : "thumbs_down.png",
+    "shield" : 0
+  },
+  {
+    "beamOnAtShot" : false,
+    "detectMs" : 128,
+    "expected" : "none",
+    "fireball" : 0,
+    "hands" : [
+      "other"
+    ],
+    "hit" : 0,
+    "laser" : 0,
+    "pass" : true,
+    "photo" : "victory",
+    "picture" : "victory.png",
+    "shield" : 0
+  },
+  {
+    "beamOnAtShot" : false,
+    "detectMs" : 126.8,
+    "expected" : "shield",
+    "fireball" : 0,
+    "hands" : [
+      "palm"
+    ],
+    "hit" : 0,
+    "laser" : 0,
+    "pass" : true,
+    "photo" : "woman_hands",
+    "picture" : "woman_hands.png",
+    "shield" : 1
+  }
+]

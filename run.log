@@ -1,0 +1,92 @@
+IOServiceMatchingfailed for: AppleM2ScalerParavirtDriver
+Metal device: Apple Paravirtual device
+pointing_up hands seen 1 own ["point"]
+pointing_up target on screen (0.6983463764190674, 0.01284170150756836) locked on true
+pointing_up free aim: beam 0.0° off the finger on screen
+pointing_up first spell on detection 2
+pointing_up expected laser hands ["point"] counts ["laser": 1, "hit": 1] pass Optional(true)
+thumbs_down hands seen 1 own ["fist"]
+thumbs_down target on screen (0.5, 0.6299037933349609) locked on false
+thumbs_down first spell on detection 17
+thumbs_down expected fireball hands ["fist"] counts ["fireball": 1, "hit": 1] pass Optional(true)
+victory hands seen 1 own ["other"]
+victory target on screen (0.5, 0.6299037933349609) locked on false
+victory expected none hands ["other"] counts [:] pass Optional(true)
+woman_hands hands seen 2 own ["palm"]
+woman_hands target on screen (0.5, 0.6299037933349609) locked on false
+woman_hands shield: 0.000 off the hand's middle (right eye 0.010), radius 0.158 picture heights
+woman_hands shield rim shows on 79% of the way round
+woman_hands first spell on detection 2
+woman_hands expected shield hands ["palm"] counts ["shield": 1] pass Optional(true)
+own hand: ["mine", "mine", "mine", "-", "-", "-", "mine", "mine"] ok
+target distance after a 0.42 m surface hit: 1.08 m
+camera math: round trip off by 0.00000, ahead at (0.497, 0.501), above at y 0.350
+fireball gestures: fist then open: ["fireball": 1] way open first on detection 32 ok
+fireball gestures: fireball, hand down, open again: ["shield": 1, "fireball": 1] way open first on detection 32 ok
+fireball gestures: fist then quick open: ["fireball": 1] way open first on detection 32 ok
+fireball gestures: flickering fist then open: ["fireball": 1] way open first on detection 42 ok
+fireball gestures: brief fist then open: ["shield": 1] way  first on detection - ok
+fireball gestures: fist held: [:] way  first on detection - ok
+fireball gestures: palm alone: ["shield": 1] way  first on detection - ok
+fireball gestures: throw from fist: ["fireball": 1] way throw first on detection 20 ok
+fireball gestures: throw open hand: ["fireball": 1] way throw first on detection 10 ok
+fireball gestures: slow move: [:] way  first on detection - ok
+fireball gestures: two hands jumping: [:] way  first on detection - ok
+fireball gestures: flickering point: ["laser": 1] way  first on detection - ok
+fireball gestures: flickering palm: ["shield": 1] way  first on detection - ok
+hand settle: camera jumped 1 m: reanchored yes, palm now 1.00 0.00 -0.45
+hand settle: aim backwards and up: dropped true 153 deg
+lens pass: 1096 pixels checked, mean off 0.26 of 255, worst 1, 0 off by more than 8
+lens pass: red cross at the lens centre: true centre x 124 of 220
+lens 3D: plain picture green share 0.062, reverse Z on
+lens 3D: the app's lens pass: green share 0.062 (plain 0.062)
+head turn (phone to room): 151 pictures, head turned 4.10° on average before shown, left over after the warp 0.198°, ["warpMode": 0, "warpMatch": 0.0, "warpChecks": 240]
+head turn (room to phone, other axes): 151 pictures, head turned 4.10° on average before shown, left over after the warp 0.198°, ["warpMode": 5, "warpMatch": 0.0, "warpChecks": 240]
+occluder: open part pixel 255 0 0 plain 32 24 20
+occluder: masked part differs from the plain picture by 0.9 levels; box shows on 100% of the open part
+occluder: inside the shield's circle the hand sheet steps aside on 100%; elsewhere still 0.8 levels off the picture
+fireball look: middle 255 255 252 above it 144 73 33
+hand in front: shield occlusion log line: drawnAt=6.0 handDist=0.45 handSheetOrder=55 inFrontOfHand=true order=90...94 what=shield
+hand in front: shield over her hand changes the picture 19.3 levels with the hand sheet, 19.3 without (100% shows) (hand sheet 55, shield 90...94, fireball -)
+hand in front: fireball occlusion log line: dist=0.48 handDist=0.45 handSheetOrder=55 inFrontOfHand=true order=78...82 what=fireball
+hand in front: fireball over her hand changes the picture 37.7 levels with the hand sheet, 37.9 without (99% shows) (hand sheet 55, shield -, fireball 78...82)
+monster: golden share 0.0%, moved 0.00 m in its first second, 1.51 m in 8 s, at most 0.70 m from its spot, nearest 1.40 m
+monster: golden share close up 2.9% in the bag, 10.2% without; far away 0.00% in the bag, 0.20% without
+bag: white paper share 1.05%
+bag: floats 0.75 m above the floor, 1.70 m from her; hand elsewhere took 0, reaching took 1, bags left 0, fireballs 0
+monster attack: wind-ups at 2.75 8.75 14.75 20.75 s, throws at 3.95 9.95 15.95 21.95 s
+table: moved 3.73 m in 24 s, frames past the edge 0, feet off the top by at most 0.000 m (top lowered 3 cm at 12 s)
+table near: placed at x 0.00 y 0.75 z -0.60
+rhythm kid: 84 bpm, 337 s, 44 moves (13 for the king), smallest gap 4 beats, kinds block,fire,laser
+rhythm kid: waves 1-3 teach ["block", "fire", "laser"], king fakes 2, build-ups running into the move before 0
+rhythm kid lesson: 9 notes (block,fire,laser shown first), ends 18 beats before wave 1, its bars have sounds 4
+rhythm adult: 112 bpm, 304 s, 82 moves (23 for the king), smallest gap 3 beats, kinds block,fire,laser
+rhythm adult: waves 1-3 teach ["block", "fire", "laser"], king fakes 5, build-ups running into the move before 0
+rhythm adult lesson: 9 notes (block,fire,laser shown first), ends 18 beats before wave 1, its bars have sounds 4
+rhythm lesson, a player who copies the monster: passed 3, again 0, moved on without 0, scored 0, wave 1 at bar 28
+rhythm lesson, a player who does nothing: passed 0, again 6, moved on without 3, scored 0, wave 1 at bar 64
+rhythm music count-in: 94500 samples, loudness 0.085, peak 0.76
+rhythm music wave 1: 94500 samples, loudness 0.168, peak 0.81
+rhythm music wave 3: 94500 samples, loudness 0.189, peak 0.80
+rhythm music king: 94500 samples, loudness 0.198, peak 0.83
+rhythm music break: 94500 samples, loudness 0.169, peak 0.79
+rhythm music end: 94500 samples, loudness 0.094, peak 0.71
+rhythm king: golden share 0.9%
+rhythm kid overlay: countdown ["1", "2", "3", "開始！"], frames with rings 3928, with the beat due 1240, with a judgement 1105
+rhythm adult overlay: countdown ["1", "2", "3", "開始！"], frames with rings 5126, with the beat due 1687, with a judgement 1965
+rhythm kid result: 分數 3150　答對率 82%　Perfect 27　Good 9　Miss 8　最高連擊 7　打倒 5　expected P 27 G 9 M 8
+rhythm adult result: 分數 10600　答對率 95%　Perfect 66　Good 12　Miss 4　最高連擊 19　打倒 5　expected P 66 G 12 M 4
+rhythm kid round: 340 s in the game; rhythmStart  | section 預備 | section 教學：擋炸彈 | lesson  | section 教學：火球 | lesson 
+rhythm hand path: open palm on the first bomb beat -> Perfect
+rhythm hand path: open hand held from 1 s before a bomb beat -> Perfect, shield cast 1 time(s)
+rhythm hand path: fist then open on a fireball beat -> Perfect
+impact wall: struck wall (surface); dark 0.6% ember 0.07% at 0.9 s, ember 0.00% at 3.2 s, dark 0.00% and 0 marks at 6 s
+impact floor: struck floor (surface); dark 0.9% ember 0.07% at 0.9 s, ember 0.00% at 3.2 s, dark 0.00% and 0 marks at 6 s
+impact floor-fallback: struck floor (floor); dark 0.9% ember 0.09% at 0.9 s, ember 0.00% at 3.2 s, dark 0.00% and 0 marks at 6 s
+video ok: true frames: 60 failed: - sheets: 1
+   1.50s gesture aimDir=[0.18999999761581421,0.5,-0.85000002384185791] hands=point
+   1.50s gesture aimDir=[] hands=fist
+   1.50s gesture aimDir=[] hands=other
+   1.50s gesture aimDir=[] hands=palm
+
+done: 4 photos; 0 failed
