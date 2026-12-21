@@ -1535,7 +1535,7 @@ final class Game {
         hud.flash(.red, strength: 0.2)
         haptic.impactOccurred(intensity: 0.7)
       }
-      if n.kind != .block && n.grade != .miss {
+      if n.grade != .miss {
         targetHp = Float(r.monsterHealth) * Game.maxHp
         if monsterBagged && targetHp <= Game.maxHp / 2 { shedBag() }
       }

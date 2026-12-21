@@ -107,6 +107,7 @@ final class Rhythm {
   /// the monster's health this wave, 0...1
   private(set) var monsterHealth: Double = 1
   private var waveDamageNeeded: [Int: Double] = [:]
+  private var blocksHurt = Set<Int>()
   private(set) var currentWave = 0
 
   init(level: Level, start: Double, seed: UInt64 = 20261221) {
@@ -195,7 +196,9 @@ final class Rhythm {
         beat += gaps[Int(rng.next() % UInt64(gaps.count))]
       }
       // to bring it down, about 60% of its attack moves done well (Perfect counts 1, Good 0.6); the king 70%
-      let attacks = Double(notes.filter { $0.wave == s.wave && $0.kind != .block }.count)
+      // in the bomb-only wave, blocking its bombs well wears it down instead
+      var attacks = Double(notes.filter { $0.wave == s.wave && $0.kind != .block }.count)
+      if attacks == 0 { blocksHurt.insert(s.wave); attacks = Double(notes.filter { $0.wave == s.wave }.count) }
       waveDamageNeeded[s.wave] = max(1, attacks * (s.wave == 5 ? 0.7 : 0.6))
     }
   }
@@ -323,7 +326,7 @@ final class Rhythm {
     maxCombo = max(maxCombo, combo)
     let base = grade == .perfect ? 100 : grade == .good ? 50 : 0
     score += base * multiplier
-    if notes[i].kind != .block, grade != .miss, let need = waveDamageNeeded[notes[i].wave], notes[i].wave == currentWave {
+    if notes[i].kind != .block || blocksHurt.contains(notes[i].wave), grade != .miss, let need = waveDamageNeeded[notes[i].wave], notes[i].wave == currentWave {
       monsterHealth = max(0, monsterHealth - (grade == .perfect ? 1 : 0.6) / need)
     }
     return .judged(notes[i], combo: combo)
