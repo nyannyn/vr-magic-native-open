@@ -80,7 +80,8 @@ for file in files.filter({ ["jpg", "jpeg", "png"].contains($0.pathExtension.lowe
   game.scene.background.contents = cg
   game.camera = camNode.simdWorldTransform
   game.update(dt: 1 / 30)
-  game.placeTargetAhead()
+  // the target 2 m ahead and a little below the eyes, where the photos' hands throw at
+  game.placeTarget(at: game.camPos + simd_float3(0, -0.5, -2))
 
   let camM = camNode.simdWorldTransform
   let worldAt = { (p: CGPoint, depth: Float) -> simd_float3 in game.camPos + ray(p, aspect: aspect, cam: camM) * depth }
