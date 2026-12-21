@@ -9,7 +9,7 @@ enum RhythmSynth {
   static let rate: Double = 44_100
 
   /// how full the music is: 0 count-in, 1...4 waves, 5 the king, -1 a break, 6 the end
-  static func bar(index: Int, wave: Int, bpm: Double, cues: [(beat: Int, kind: Rhythm.Kind)]) -> [Float] {
+  static func bar(index: Int, wave: Int, bpm: Double, cues: [(beat: Int, sound: Rhythm.Sound)]) -> [Float] {
     let beat = 60 / bpm
     let n = Int((beat * 4 * rate).rounded())
     var out = [Float](repeating: 0, count: n)
@@ -76,6 +76,48 @@ enum RhythmSynth {
       }
     }
 
+    func buzz(_ b: Double, note: Double, len: Double, g: Float) {
+      let f = midi(note)
+      let total = Int(len * rate)
+      add(at(b), total) { i in
+        let t = Double(i) / rate
+        let p: Double = (f * t).truncatingRemainder(dividingBy: 1)
+        let saw: Double = 2 * p - 1
+        let wob: Double = 1 + 0.4 * sin(2 * Double.pi * 7 * t)
+        let env: Double = min(1, t / 0.01) * min(1, Double(total - i) / (0.04 * rate))
+        return g * Float(saw * wob * env * 0.6)
+      }
+    }
+    func whoosh(_ b: Double, up: Bool, g: Float) {
+      var last: Float = 0
+      let total = Int(0.22 * rate)
+      add(at(b), total) { i in
+        let x = rnd(); let hp = x - last * (up ? 0.6 : 0.9); last = x
+        let k: Double = Double(i) / Double(total)
+        let env: Double = sin(Double.pi * k)
+        return g * hp * Float(env)
+      }
+    }
+    func breath(_ b: Double, g: Float) {
+      let total = Int(0.3 * rate)
+      add(at(b), total) { i in
+        let k: Double = Double(i) / Double(total)
+        let env: Double = min(1, k * 8) * (1 - k)
+        return g * rnd() * Float(env)
+      }
+    }
+    func boing(_ b: Double, from: Double, to: Double, g: Float) {
+      let total = Int(0.18 * rate)
+      var ph: Double = 0
+      add(at(b), total) { i in
+        let k: Double = Double(i) / Double(total)
+        let f: Double = midi(from + (to - from) * k)
+        ph += 2 * Double.pi * f / rate
+        let env: Double = (1 - k) * min(1, k * 20)
+        return g * Float(sin(ph) * env)
+      }
+    }
+
     switch wave {
     case 0: // count-in: a click on each beat, a kick on the first
       for b in 0..<4 { click(Double(b), b == 0 ? 0.5 : 0.3) }
@@ -99,13 +141,21 @@ enum RhythmSynth {
       }
       if wave == 1 || wave == 2 { tone(0, len: 3.6, note: tones[1] + 12, g: 0.05) } // a soft long note
     }
-    // the cues: a falling two-note call for a bomb, a rising one for a fireball, a high double beep for the laser
+    // the monster's pattern sounds, on their beats: 「嘿」 a short low voice-like buzz, the toss a quick whoosh,
+    // 「呼」 a breath of noise (bigger the second time), the pop, two hops (low, then higher) and the freeze ding,
+    // and the king's puzzled 「嗯？」 when it fakes
     for c in cues {
       let b = Double(c.beat)
-      switch c.kind {
-      case .block: tone(b, len: 0.2, note: 91, g: 0.16); tone(b + 0.25, len: 0.3, note: 86, g: 0.16)
-      case .fire: tone(b, len: 0.2, note: 84, g: 0.16); tone(b + 0.25, len: 0.3, note: 91, g: 0.16)
-      case .laser: tone(b, len: 0.12, note: 96, g: 0.14); tone(b + 0.18, len: 0.12, note: 96, g: 0.14)
+      switch c.sound {
+      case .hey: buzz(b, note: 57, len: 0.16, g: 0.22)
+      case .toss: whoosh(b, up: true, g: 0.2)
+      case .puff: breath(b, g: 0.16)
+      case .bigPuff: breath(b, g: 0.26)
+      case .pop: tone(b, len: 0.12, note: 79, g: 0.2); breath(b, g: 0.1)
+      case .hopLow: boing(b, from: 50, to: 62, g: 0.22)
+      case .hopHigh: boing(b, from: 57, to: 69, g: 0.22)
+      case .ding: tone(b, len: 0.35, note: 96, g: 0.18); tone(b, len: 0.35, note: 103, g: 0.08)
+      case .huh: boing(b, from: 64, to: 58, g: 0.2)
       }
     }
     // soft limit
@@ -180,7 +230,7 @@ final class RhythmMusic {
     let i = nextBar
     nextBar += 1
     let wave = rhythm.sections.last { $0.startBar <= i }?.wave ?? 0
-    let samples = RhythmSynth.bar(index: i, wave: wave, bpm: rhythm.bpm, cues: rhythm.barNotes(i).cues)
+    let samples = RhythmSynth.bar(index: i, wave: wave, bpm: rhythm.bpm, cues: rhythm.barSounds(i))
     guard let b = buffer(samples) else { return }
     player.scheduleBuffer(b) { [weak self] in
       self?.queue.async { self?.scheduleNext() }

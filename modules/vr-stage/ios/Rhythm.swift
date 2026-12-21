@@ -69,8 +69,23 @@ final class Rhythm {
   var barSecs: Double { beatSecs * 4 }
   /// timing windows (seconds either side of the beat)
   let perfectWindow: Double, goodWindow: Double
-  /// beats between the cue and the beat the move is due
-  let cueBeats: Int
+  /// each move's fixed pattern (asked 12-21 after (34), the monster itself shows when): beats of build-up before the
+  /// beat the move is due, the same every time, so she can catch it by watching or by listening
+  /// - bomb: 「嘿」 arm up, 「嘿」 arm up, it throws, it lands on her beat (3 beats)
+  /// - fireball: 「呼」 puffs up, 「呼」 puffs up red, it opens wide on her beat (fist on the 2nd, open on the 3rd)
+  /// - laser: hops left, hops right, freezes on her beat
+  static func lead(_ k: Kind) -> Int { k == .block ? 3 : 2 }
+  enum Sound { case hey, toss, puff, bigPuff, pop, hopLow, hopHigh, ding, huh }
+  /// the sound of each beat of a move's pattern, from the first build-up beat to her beat
+  static func pattern(_ k: Kind) -> [Sound?] {
+    switch k {
+    case .block: return [.hey, .hey, .toss, nil]
+    case .fire: return [.puff, .bigPuff, .pop]
+    case .laser: return [.hopLow, .hopHigh, .ding]
+    }
+  }
+  /// the king's fake bombs: 「嘿」「嘿」, then it puts the drop away (no move due); their would-be beats
+  private(set) var fakeBeats: [Int] = []
   /// how long it waits for a late gesture's picture to arrive before calling it a miss
   static let detectWait: Double = 0.35
   private(set) var notes: [Note] = []
@@ -99,9 +114,9 @@ final class Rhythm {
     self.start = start
     switch level {
     case .kid:
-      bpm = 84; perfectWindow = 0.15; goodWindow = 0.30; cueBeats = 2
+      bpm = 84; perfectWindow = 0.15; goodWindow = 0.30
     case .adult:
-      bpm = 112; perfectWindow = 0.08; goodWindow = 0.17; cueBeats = 2
+      bpm = 112; perfectWindow = 0.08; goodWindow = 0.17
     }
     build(seed: seed)
   }
@@ -133,40 +148,50 @@ final class Rhythm {
     var rng = SplitMix(seed: seed ^ (kid ? 1 : 2))
     var id = 0
     for s in sections where (1...5).contains(s.wave) {
-      // beats between moves: longer in early waves and for children
+      // beats between moves (at least the next move's build-up and one more): longer early on and for children
       let gaps: [Int]
       switch (s.wave, kid) {
-      case (1, true): gaps = [8]
-      case (2, true): gaps = [8, 4]
-      case (3, true), (4, true): gaps = [4]
-      case (5, true): gaps = [4, 4, 2]
-      case (1, false): gaps = [4]
-      case (2, false): gaps = [4, 2]
-      case (3, false): gaps = [2, 4]
-      default: gaps = [2]
+      case (1, true), (2, true), (3, true): gaps = [8]
+      case (4, true): gaps = [6, 4]
+      case (5, true): gaps = [4, 6]
+      case (1, false), (2, false), (3, false): gaps = [4, 6]
+      case (4, false): gaps = [4]
+      default: gaps = [4, 3]
       }
       let first = s.startBar * 4 + 4 // a bar to get going
       let last = (s.startBar + s.bars) * 4 - 2
       var beat = first
       var kinds: [Kind] = []
-      var i = 0
+      var prev: Int?
       while beat <= last {
+        // each wave teaches one move; then mixed (never three of the same in a row); the king mixes and fakes
         let kind: Kind
         switch s.wave {
-        case 1: kind = i % 2 == 0 ? .block : .fire // learn two moves
-        case 2: kind = [Kind.block, .fire, .laser][i % 3] // then the third
+        case 1: kind = .block
+        case 2: kind = .fire
+        case 3: kind = .laser
         default:
-          // mixed, never three of the same in a row
           var k = [Kind.block, .fire, .laser][Int(rng.next() % 3)]
           if kinds.count >= 2, kinds[kinds.count - 1] == k, kinds[kinds.count - 2] == k {
             k = k == .block ? .fire : .block
           }
           kind = k
         }
+        if let p = prev { beat = max(beat, p + Rhythm.lead(kind) + 1) }
+        if beat > last { break }
+        if s.wave == 5, prev != nil, rng.next() % 5 == 0, beat + 5 <= last {
+          // a fake bomb here, then the real move after it
+          fakeBeats.append(beat)
+          prev = beat
+          beat += 5
+          continue
+        }
         kinds.append(kind)
         let t = start + Double(beat) * beatSecs
-        notes.append(Note(id: id, beat: beat, kind: kind, wave: s.wave, time: t, cueTime: t - Double(cueBeats) * beatSecs))
-        id += 1; i += 1
+        notes.append(Note(id: id, beat: beat, kind: kind, wave: s.wave, time: t,
+                          cueTime: t - Double(Rhythm.lead(kind)) * beatSecs))
+        id += 1
+        prev = beat
         beat += gaps[Int(rng.next() % UInt64(gaps.count))]
       }
       // to bring it down, about 60% of its attack moves done well (Perfect counts 1, Good 0.6); the king 70%
@@ -180,16 +205,39 @@ final class Rhythm {
     return sections.last { $0.startBar <= bar }
   }
 
-  /// for the music: which cues and moves fall in this bar (beat 0...3 in the bar)
-  func barNotes(_ bar: Int) -> (cues: [(beat: Int, kind: Kind)], moves: [(beat: Int, kind: Kind)]) {
+  /// for the music: the pattern sounds that fall in this bar (beat 0...3 in the bar)
+  func barSounds(_ bar: Int) -> [(beat: Int, sound: Sound)] {
     let lo = bar * 4, hi = lo + 4
-    let cues: [(beat: Int, kind: Kind)] = notes.filter { $0.beat - cueBeats >= lo && $0.beat - cueBeats < hi }.map { (beat: $0.beat - cueBeats - lo, kind: $0.kind) }
-    let moves: [(beat: Int, kind: Kind)] = notes.filter { $0.beat >= lo && $0.beat < hi }.map { (beat: $0.beat - lo, kind: $0.kind) }
-    return (cues, moves)
+    var out: [(beat: Int, sound: Sound)] = []
+    for n in notes where n.beat + 1 >= lo && n.beat - 3 < hi {
+      let pat = Rhythm.pattern(n.kind)
+      for (i, snd) in pat.enumerated() {
+        let b = n.beat - (pat.count - 1) + i
+        if let snd = snd, b >= lo, b < hi { out.append((beat: b - lo, sound: snd)) }
+      }
+    }
+    for f in fakeBeats {
+      let steps: [Sound] = [.hey, .hey, .huh]
+      for (i, snd) in steps.enumerated() {
+        let b = f - 3 + i
+        if b >= lo && b < hi { out.append((beat: b - lo, sound: snd)) }
+      }
+    }
+    return out
   }
 
-  /// the bomb flies this long, so it lands on the beat
-  var flightSecs: Double { min(0.9, Double(cueBeats) * beatSecs * 0.8) }
+  /// the bomb flies one beat: thrown on the beat before hers, it lands on hers
+  var flightSecs: Double { beatSecs }
+
+  /// the king's fake bomb going on now: its would-be beat time and how far in (beats, -3 ... 0), if any
+  func fake(at t: Double) -> (time: Double, step: Double)? {
+    for f in fakeBeats {
+      let ft = start + Double(f) * beatSecs
+      let step = (t - ft) / beatSecs
+      if step >= -3 && step < 0.3 { return (ft, step) }
+    }
+    return nil
+  }
 
   // ---------- as time goes ----------
   func update(_ now: Double) -> [Event] {

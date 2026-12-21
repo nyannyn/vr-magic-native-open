@@ -1091,11 +1091,19 @@ func rhythmTest() {
     if secs < 240 || secs > 330 { aimProblems.append(String(format: "rhythm %@: the round is %.0f s, not about 5 minutes", lv.rawValue, secs)) }
     if (gaps.min() ?? 0) < 2 { aimProblems.append("rhythm \(lv.rawValue): two moves closer than 2 beats") }
     if kinds.count < 3 || king < 8 { aimProblems.append("rhythm \(lv.rawValue): missing kinds of moves or too few for the king") }
+    // each move's build-up never runs into the move before it; waves 1-3 teach one move each; the king fakes
+    let tooClose = zip(r.notes, r.notes.dropFirst()).filter { $1.beat - $0.beat < Rhythm.lead($1.kind) + 1 }.count
+    let taught = (1...3).map { w in Set(r.notes.filter { $0.wave == w }.map { $0.kind.rawValue }).sorted().joined(separator: "+") }
+    print("rhythm \(lv.rawValue): waves 1-3 teach \(taught), king fakes \(r.fakeBeats.count), build-ups running into the move before \(tooClose)")
+    if tooClose > 0 { aimProblems.append("rhythm \(lv.rawValue): \(tooClose) build-ups run into the move before") }
+    if taught != ["block", "fire", "laser"] { aimProblems.append("rhythm \(lv.rawValue): waves 1-3 teach \(taught)") }
+    if r.fakeBeats.isEmpty { aimProblems.append("rhythm \(lv.rawValue): the king never fakes") }
+    if r.barSounds(5).isEmpty && r.barSounds(6).isEmpty && r.barSounds(7).isEmpty { aimProblems.append("rhythm \(lv.rawValue): no pattern sounds in wave 1") }
   }
   // the music: each kind of bar makes sound of the right length, not clipped
   for (wave, label) in [(0, "count-in"), (1, "wave 1"), (3, "wave 3"), (5, "king"), (-1, "break"), (6, "end")] {
     let bpm = 112.0
-    let b = RhythmSynth.bar(index: 5, wave: wave, bpm: bpm, cues: [(beat: 1, kind: .block)])
+    let b = RhythmSynth.bar(index: 5, wave: wave, bpm: bpm, cues: [(beat: 0, sound: .hey), (beat: 1, sound: .toss), (beat: 2, sound: .hopLow), (beat: 3, sound: .ding)])
     let rms = sqrt(b.map { $0 * $0 }.reduce(0, +) / Float(max(1, b.count)))
     let peak = b.map { abs($0) }.max() ?? 0
     let want = Int((60 / bpm * 4 * RhythmSynth.rate).rounded())

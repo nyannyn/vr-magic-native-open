@@ -211,6 +211,7 @@ final class Game {
   private let turn = SCNNode() // turns to face her; holds the hopping body
   private let bag = SCNNode()
   private var arms: [SCNNode] = []
+  private var mouth: SCNNode?
   private var bodyMats: [SCNMaterial] = []
   private(set) var monsterBagged = true
   static let monsterLight = 1 << 3
@@ -269,7 +270,7 @@ final class Game {
       eye.addChildNode(sn)
     }
     // a small open mouth
-    _ = part(SCNSphere(radius: 0.012), black, at: simd_float3(0, 0.022, 0.02), scale: simd_float3(1.2, 0.7, 0.3), on: face)
+    mouth = part(SCNSphere(radius: 0.012), black, at: simd_float3(0, 0.022, 0.02), scale: simd_float3(1.2, 0.7, 0.3), on: face)
     // thin black arms raised out to the sides, each with a small round hand (they wave while it hops)
     for s in [-1, 1] as [Float] {
       let arm = SCNNode()
@@ -1430,13 +1431,15 @@ final class Game {
   /// judgement (asked 12-21 after (33): playable by looking alone, with the sound off)
   private func rhythmView(_ t: Double) -> Hud.RhythmView? {
     guard let r = rhythm else { return nil }
-    let approach = Double(r.cueBeats + 1) * r.beatSecs
     var marks: [Hud.RhythmMark] = []
     var due: Rhythm.Kind?
     for n in r.notes where n.grade == nil {
       let left = n.time - t
       if left < -0.2 { continue }
-      if left > approach { break }
+      if left > 4 * r.beatSecs { break }
+      // a ring shows from one beat before the move's pattern starts
+      let approach = Double(Rhythm.lead(n.kind) + 1) * r.beatSecs
+      if left > approach { continue }
       if marks.count < 4 { marks.append(Hud.RhythmMark(kind: n.kind, left: left, approach: approach)) }
       if due == nil && left >= -0.1 && left < r.beatSecs { due = n.kind }
     }
@@ -1582,21 +1585,65 @@ final class Game {
   private func rhythmPose(_ r: Rhythm, _ t: Double) {
     let ph = Float(r.beatPhase(t))
     let bounce = pow(1 - ph, 3)
-    face.simdPosition = simd_float3(0, Game.bodyY + 0.03 * bounce, 0)
-    face.simdScale = simd_float3(1 + 0.05 * bounce, 1 - 0.05 * bounce, 1)
-    let cue = r.showing(t)
+    // each beat of a move's pattern is one pose, struck on the beat and eased out (asked 12-21 after (34))
+    var pos = simd_float3(0, Game.bodyY + 0.03 * bounce, 0)
+    var scale = simd_float3(1 + 0.05 * bounce, 1 - 0.05 * bounce, 1)
     var armUp: Float = 0
     var glow = UIColor.black
-    if let n = cue {
-      let k = Float(min(1, max(0, (t - n.cueTime) / max(0.01, n.time - n.cueTime))))
+    var mouthOpen: Float = 0
+    if let n = r.showing(t) {
+      let step = (t - n.time) / r.beatSecs // -lead ... 0
+      let beatIn = Int(floor(step + 0.0001)) // -3, -2, -1, 0
       switch n.kind {
       case .block:
-        armUp = min(1, k * 2)
-        heldBomb?.simdScale = simd_float3(repeating: 0.5 + 0.5 * k)
-      case .fire: glow = UIColor(red: 0.55 * CGFloat(k), green: 0.1 * CGFloat(k), blue: 0, alpha: 1)
-      case .laser: glow = UIColor(red: 0.1 * CGFloat(k), green: 0.2 * CGFloat(k), blue: 0.6 * CGFloat(k), alpha: 1)
+        // 「嘿」 arm up, 「嘿」 higher, then the throw (the bomb lands on her beat)
+        armUp = beatIn <= -3 ? 0.6 + 0.2 * bounce : beatIn == -2 ? 1 + 0.15 * bounce : 0
+        heldBomb?.simdScale = simd_float3(repeating: beatIn <= -3 ? 0.7 : 1)
+      case .fire:
+        // 「呼」 puffs up, 「呼」 bigger and red, and on her beat it opens wide
+        if beatIn <= -2 {
+          scale *= 1.08; glow = UIColor(red: 0.3, green: 0.05, blue: 0, alpha: 1)
+        } else if beatIn == -1 {
+          scale *= 1.16; glow = UIColor(red: 0.6, green: 0.1, blue: 0, alpha: 1)
+        } else {
+          mouthOpen = Float(max(0, 1 - (step / 0.4)))
+          glow = UIColor(red: 0.6 * CGFloat(mouthOpen), green: 0.1 * CGFloat(mouthOpen), blue: 0, alpha: 1)
+        }
+      case .laser:
+        // hops left, hops right, then freezes (no bounce) on her beat, glowing blue
+        let inBeat: Double = step - floor(step)
+        let arc: Double = min(1, inBeat / 0.6)
+        let hop = Float(sin(Double.pi * arc))
+        if beatIn <= -2 {
+          pos.x = -0.1; pos.y += 0.06 * hop
+          glow = UIColor(red: 0.04, green: 0.08, blue: 0.3, alpha: 1)
+        } else if beatIn == -1 {
+          pos.x = 0.1; pos.y += 0.06 * hop
+          glow = UIColor(red: 0.06, green: 0.12, blue: 0.45, alpha: 1)
+        } else {
+          pos = simd_float3(0, Game.bodyY, 0); scale = simd_float3(1, 1, 1)
+          glow = UIColor(red: 0.1, green: 0.2, blue: 0.7, alpha: 1)
+        }
+      }
+    } else if let f = r.fake(at: t) {
+      // the king's fake bomb: 「嘿」「嘿」 like a real one, then it puts the drop away with a 「嗯？」
+      if f.step < -1 {
+        if heldBomb == nil, arms.count > 1 {
+          let b = Game.oilBomb()
+          b.simdPosition = Game.throwHand + simd_float3(0, 0.03, 0)
+          arms[1].addChildNode(b)
+          heldBomb = b
+        }
+        armUp = f.step < -2 ? 0.6 + 0.2 * bounce : 1 + 0.15 * bounce
+      } else if heldBomb != nil {
+        dropHeldBomb()
+        lastJudgeText = "騙你的～"; lastJudgeColor = UIColor(white: 0.85, alpha: 1); lastJudgeAt = t
+        onRhythmEvent?("fake", ["at": Recorder.r2(Float(t - r.start))])
       }
     }
+    face.simdPosition = pos
+    face.simdScale = scale
+    mouth?.simdScale = simd_float3(1.2 + 0.8 * mouthOpen, 0.7 + 2.3 * mouthOpen, 0.3)
     if arms.count > 1 {
       arms[0].simdOrientation = simd_quatf(angle: 0.25 * bounce, axis: simd_float3(0, 0, 1))
       let since = Float(t - throwAt)
@@ -1611,6 +1658,7 @@ final class Game {
     if t < flashUntil { glow = UIColor(white: 0.75, alpha: 1) }
     bodyMats.forEach { $0.emission.contents = glow }
   }
+
 
   /// the king: half again as big, with a gold crown
   private func setKing(_ on: Bool) {
