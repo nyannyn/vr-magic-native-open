@@ -443,18 +443,44 @@ final class Game {
   private var hopPhase: Float = 0
   private var flashUntil: Double = 0
 
+  /// a spot to hop to near where it appeared, on the same surface it stands on: on a table it stays on the table
+  /// instead of walking off the edge and hanging in the air (seen in (31), 12-21)
   private func pickGoal() -> simd_float3 {
-    for _ in 0..<8 {
+    let y = target.simdPosition.y
+    for _ in 0..<12 {
       let a = Float.random(in: 0..<(2 * .pi)), r = Float.random(in: 0.2...Game.monsterRoam)
-      let p = home + simd_float3(cos(a) * r, 0, sin(a) * r)
-      if simd_length(simd_float2(p.x - camPos.x, p.z - camPos.z)) >= Game.minTargetDistance { return p }
+      var p = home + simd_float3(cos(a) * r, 0, sin(a) * r)
+      p.y = y
+      if simd_length(simd_float2(p.x - camPos.x, p.z - camPos.z)) < Game.minTargetDistance { continue }
+      if standsOnSurface, let f = surfaceBelow {
+        // the spot and the middle of the way there must both be on the same surface
+        guard let gy = f(p), abs(gy - y) < Game.sameSurface,
+              let my = f((p + target.simdPosition) / 2), abs(my - y) < Game.sameSurface else { continue }
+        p.y = gy
+      }
+      return p
     }
-    return home
+    return target.simdPosition
+  }
+  /// placed on a surface ARKit found (not floated ahead for want of one), so it keeps to surfaces
+  private var standsOnSurface = false
+  static let sameSurface: Float = 0.06
+  private var lastGroundCheck: Double = 0
+  /// keep its feet on the surface under it as ARKit refines that surface's height (checked twice a second)
+  private func followGround(_ t: Double) {
+    guard standsOnSurface, let f = surfaceBelow, t - lastGroundCheck >= 0.5 else { return }
+    lastGroundCheck = t
+    let p = target.simdPosition
+    guard let y = f(p), abs(y - p.y) < 0.15, abs(y - p.y) > 0.003 else { return }
+    target.simdPosition.y = y
+    home.y = y
+    goal?.y = y
   }
 
   private func moveMonster(_ dt: Float) {
     guard targetPlaced, targetAlive else { return }
     let t = Game.now()
+    followGround(t)
     var moving = false
     if t >= restUntil && !charging {
       if goal == nil { goal = pickGoal() }
@@ -503,20 +529,32 @@ final class Game {
   }
 
   var targetCenter: simd_float3 { face.simdWorldPosition }
+  /// the spot its feet stand on
+  var targetFeet: simd_float3 { target.simdWorldPosition }
   /// where to aim, when there is a target standing
   var aimTarget: simd_float3? { targetPlaced && targetAlive ? targetCenter : nil }
 
   /// put the target on a surface point, never closer than 1 m
-  func placeTarget(at point: simd_float3) {
+  func placeTarget(at point: simd_float3, onSurface: Bool = false) {
     var p = point
     let c = camPos
     var flat = simd_float2(p.x - c.x, p.z - c.z)
     let d = simd_length(flat)
     if d < Game.minTargetDistance {
       if d < 0.05 { flat = simd_normalize(simd_float2(camForward.x, camForward.z) + simd_float2(0, -0.0001)) } else { flat /= d }
-      p.x = c.x + flat.x * Game.minTargetDistance
-      p.z = c.z + flat.y * Game.minTargetDistance
+      var back = p
+      back.x = c.x + flat.x * Game.minTargetDistance
+      back.z = c.z + flat.y * Game.minTargetDistance
+      if onSurface, let f = surfaceBelow {
+        // moved back to 1 m only where there is still surface under it (a near table's edge would leave it in
+        // the air); otherwise it stays on the spot found, a little closer than 1 m
+        if let y = f(back), abs(y - p.y) < Game.sameSurface { back.y = y; p = back }
+      } else {
+        p = back
+      }
     }
+    standsOnSurface = onSurface
+    lastGroundCheck = 0
     target.simdPosition = p
     target.isHidden = false
     targetPlaced = true
@@ -707,6 +745,9 @@ final class Game {
   /// way it faces. The phone fills this in with ARKit (floors, walls, table tops and things it can make out); nil
   /// when nothing is found.
   var surfaceHit: ((simd_float3, simd_float3, Float) -> (point: simd_float3, normal: simd_float3)?)?
+  /// the height of the flat surface (floor, table) under a point, looked for from 0.4 m above it down to 1.2 m
+  /// below; nil where ARKit has found nothing there (past a table's edge). Filled in by the view.
+  var surfaceBelow: ((simd_float3) -> Float?)?
   /// the floor's height, from the lowest flat surface the phone found, for when the line finds nothing else
   var floorY: Float?
   /// what the last fireball that missed hit: for the log

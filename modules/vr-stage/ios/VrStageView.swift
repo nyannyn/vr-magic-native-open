@@ -196,6 +196,17 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
       }
       return nil
     }
+    // the surface under the monster: straight down from 0.4 m above the spot, horizontal surfaces only. Found
+    // planes only (their real extent), so past a table's edge there is nothing; estimated spots would carry on
+    // into the air
+    game.surfaceBelow = { [weak self] p in
+      guard let self = self else { return nil }
+      let from = p + simd_float3(0, 0.4, 0)
+      let q = ARRaycastQuery(origin: from, direction: simd_float3(0, -1, 0), allowing: .existingPlaneGeometry, alignment: .horizontal)
+      let ys = self.left.session.raycast(q).map { $0.worldTransform.columns.3.y }.filter { $0 > p.y - 1.2 && $0 < p.y + 0.15 }
+      // the highest surface under it (a table top, not the floor beneath the table)
+      return ys.max()
+    }
     game.onImpact = { [weak self] info in
       DispatchQueue.main.async { self?.recorder?.event("fireImpact", info) }
     }
@@ -881,7 +892,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     let good = hits.filter { $0.d >= Game.minTargetDistance && $0.d <= 3.5 }
     var o: [String: Any] = ["trackedSecs": Recorder.r2(Float(trackedFor)), "planes": planeCount, "spotsFound": hits.count]
     if let h = good.min(by: { abs($0.d - 1.8) < abs($1.d - 1.8) }) ?? hits.min(by: { $0.d < $1.d }) {
-      game.placeTarget(at: h.p)
+      game.placeTarget(at: h.p, onSurface: true)
       // a surface closer than 1 m moves the target back, so both are logged
       o["on"] = h.kind; o["surface"] = Recorder.r2(h.d)
     } else {

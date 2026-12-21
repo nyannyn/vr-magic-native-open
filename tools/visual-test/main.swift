@@ -809,6 +809,7 @@ func fireballLook() {
 fireballLook()
 handInFrontTest()
 monsterTest()
+tableTest()
 impactTest()
 
 if !aimProblems.isEmpty { print("FAIL: aim"); aimProblems.forEach { print("  ", $0) } }
@@ -1032,6 +1033,48 @@ func goldShare(_ img: UIImage) -> Double {
   var n = 0
   for i in stride(from: 0, to: 64 * 32 * 4, by: 4) where CutletArt.isGold(p[i], p[i + 1], p[i + 2]) { n += 1 }
   return Double(n) / Double(64 * 32)
+}
+
+/// The monster on a table (asked 12-21: it looked like it floated above the table): it must stay on the table top,
+/// never walk past its edge, follow the top when ARKit corrects its height, and not be pushed off a near table.
+func tableTest() {
+  let game = Game()
+  let cam = SCNNode(); cam.camera = SCNCamera()
+  cam.simdPosition = simd_float3(0, 1.4, 0)
+  cam.look(at: SCNVector3(0, 0.75, -1.5))
+  game.scene.rootNode.addChildNode(cam)
+  game.camera = cam.simdWorldTransform
+  game.update(dt: 1 / 60)
+  // a 0.7 x 0.7 m table top at 0.75 m (ARKit's found plane), the floor at 0 everywhere
+  var top: Float = 0.75
+  var minX: Float = -0.35, maxX: Float = 0.35, minZ: Float = -1.9, maxZ: Float = -1.2
+  game.surfaceBelow = { p in
+    let onTable = p.x >= minX && p.x <= maxX && p.z >= minZ && p.z <= maxZ
+    let ys: [Float] = onTable ? [0, top] : [0]
+    return ys.filter { $0 > p.y - 1.2 && $0 < p.y + 0.15 }.max()
+  }
+  game.placeTarget(at: simd_float3(0.3, top, -1.3), onSurface: true)
+  var off = 0, worstY: Float = 0, moved: Float = 0
+  var last = game.targetFeet
+  for i in 0..<(60 * 24) {
+    if i == 60 * 6 { game.knockBagOff() }
+    if i == 60 * 12 { top = 0.72 } // ARKit lowers the table top by 3 cm
+    clockT += 1.0 / 60; game.update(dt: 1 / 60)
+    let p = game.targetFeet
+    moved += simd_distance(p * simd_float3(1, 0, 1), last * simd_float3(1, 0, 1)); last = p
+    if p.x < minX - 0.01 || p.x > maxX + 0.01 || p.z < minZ - 0.01 || p.z > maxZ + 0.01 { off += 1 }
+    if i > 60 * 13 || i < 60 * 12 { worstY = max(worstY, abs(p.y - top)) }
+  }
+  print(String(format: "table: moved %.2f m in 24 s, frames past the edge %d, feet off the top by at most %.3f m (top lowered 3 cm at 12 s)", moved, off, worstY))
+  if off > 0 { aimProblems.append("table: the monster walked off the table top (\(off) frames)") }
+  if worstY > 0.005 { aimProblems.append(String(format: "table: its feet were %.3f m off the table top", worstY)) }
+  if moved < 0.3 { aimProblems.append(String(format: "table: it hardly moved on the table (%.2f m)", moved)) }
+  // a small table 0.6 m away: moving it back to 1 m would leave it in the air, so it stays on the table
+  top = 0.75; minX = -0.2; maxX = 0.2; minZ = -0.8; maxZ = -0.4
+  game.placeTarget(at: simd_float3(0, top, -0.6), onSurface: true)
+  let f = game.targetFeet
+  print(String(format: "table near: placed at x %.2f y %.2f z %.2f", f.x, f.y, f.z))
+  if f.z < minZ - 0.01 || abs(f.y - top) > 0.001 { aimProblems.append("table near: it was pushed off a near table into the air") }
 }
 
 func monsterTest() {
