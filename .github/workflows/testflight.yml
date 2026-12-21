@@ -6,11 +6,11 @@
 name: TestFlight
 
 on:
-  # 推到 main 就自動檢查 Swift；App 有改才打包並上傳 TestFlight（只改說明文件不會觸發）
+  # 推到 main 就檢查 Swift 和跑 Mac 測試
   push:
     # testflight：她說「打包」時 Claude 把 main 推到這個分支，就打包並上傳這個版本
+    # no path filter: a push to testflight with no new files changed must still build
     branches: [main, testflight]
-    paths-ignore: ["**.md"]
   workflow_dispatch:
     inputs:
       lane:
