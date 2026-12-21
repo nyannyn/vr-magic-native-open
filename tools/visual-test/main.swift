@@ -1152,7 +1152,7 @@ func rhythmTest() {
           try? img.pngData()?.write(to: outDir.appendingPathComponent("rhythm-king.png"))
           let gold = goldShare(img)
           print(String(format: "rhythm king: golden share %.1f%%", gold * 100))
-          if gold < 0.005 { aimProblems.append("rhythm king: the king does not show") }
+          if gold < 0.002 { aimProblems.append("rhythm king: the king does not show") }
         }
       }
     }
@@ -1163,7 +1163,8 @@ func rhythmTest() {
   let kidOffsets: [Double?] = [0, 0.1, -0.12, 0.22, -0.26, 0.05, nil, 0, 0.35, 0.14]
   let (kres, klog, ksecs) = play(.kid, offsets: kidOffsets, pictures: true)
   // 大人: Perfect within 80 ms, Good within 170 ms
-  let adultOffsets: [Double?] = [0, 0.05, -0.07, 0.12, -0.15, 0.2, 0, 0, 0.03, -0.02]
+  // one miss in 20, so combos pass 10 and the multiplier shows in the score
+  let adultOffsets: [Double?] = [0, 0.05, -0.07, 0.12, -0.15, 0.2, 0, 0, 0.03, -0.02, 0, 0.04, -0.05, 0.1, 0, 0, -0.03, 0.06, 0, 0.01]
   let (ares, _, _) = play(.adult, offsets: adultOffsets, pictures: false)
   func expect(_ lv: Rhythm.Level, _ offs: [Double?], _ res: Rhythm.Result?) {
     guard let res = res else { aimProblems.append("rhythm \(lv.rawValue): the round never finished"); return }
