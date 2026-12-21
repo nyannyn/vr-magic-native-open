@@ -1,5 +1,5 @@
 # 打包並上傳 TestFlight：EAS Build（Expo 的雲端 Mac）＋ EAS Submit ＋ App Store Connect API key。
-# 推到 main 只跑檢查和 Mac 測試。打包上傳 TestFlight：推一個 build- 開頭的標籤（她說「打包」時 Claude 推），
+# 推到 main 只跑檢查和 Mac 測試。打包上傳 TestFlight：把 main 推到 testflight 分支（她說「打包」時 Claude 推），
 # 或手動按 Run workflow。
 # 需要兩個 repo secrets：EXPO_TOKEN、ASC_KEY_P8_BASE64（.p8 金鑰檔轉 base64）。
 # 金鑰 ID、Issuer ID、Team ID 不是祕密，寫在 eas.json 和下面。
@@ -8,9 +8,8 @@ name: TestFlight
 on:
   # 推到 main 就自動檢查 Swift；App 有改才打包並上傳 TestFlight（只改說明文件不會觸發）
   push:
-    branches: [main]
-    # build-34 之類的標籤：打包並上傳這個版本（標籤不看 paths-ignore）
-    tags: ["build-*"]
+    # testflight：她說「打包」時 Claude 把 main 推到這個分支，就打包並上傳這個版本
+    branches: [main, testflight]
     paths-ignore: ["**.md"]
   workflow_dispatch:
     inputs:
@@ -140,10 +139,10 @@ jobs:
           git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "visual test for ${GITHUB_SHA}"
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-shots
 
-  # 打包上傳只在她要的時候做：推 build- 標籤，或手動按 Run workflow（推程式只跑檢查和 Mac 測試）
+  # 打包上傳只在她要的時候做：推到 testflight 分支，或手動按 Run workflow（推 main 只跑檢查和 Mac 測試）
   testflight:
     needs: [checks, changes]
-    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/build-') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/testflight' }}
     # built on GitHub's own Mac instead of Expo's build servers (Expo's free builds for the month are used up)
     runs-on: macos-latest
     timeout-minutes: 90
