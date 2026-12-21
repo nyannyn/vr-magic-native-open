@@ -810,6 +810,7 @@ fireballLook()
 handInFrontTest()
 monsterTest()
 tableTest()
+rhythmTest()
 impactTest()
 
 if !aimProblems.isEmpty { print("FAIL: aim"); aimProblems.forEach { print("  ", $0) } }
@@ -1075,6 +1076,133 @@ func tableTest() {
   let f = game.targetFeet
   print(String(format: "table near: placed at x %.2f y %.2f z %.2f", f.x, f.y, f.z))
   if f.z < minZ - 0.01 || abs(f.y - top) > 0.001 { aimProblems.append("table near: it was pushed off a near table into the air") }
+}
+
+/// 節奏模式 (asked 12-21): the chart, the music and a whole round played by a pretend player with known timing.
+func rhythmTest() {
+  // the charts: about 5 minutes, moves at least 2 beats apart, all three kinds in, the king's part last
+  for lv in [Rhythm.Level.kid, .adult] {
+    let r = Rhythm(level: lv, start: 0)
+    let secs = r.endTime - r.start
+    let gaps = zip(r.notes, r.notes.dropFirst()).map { $1.beat - $0.beat }
+    let kinds = Set(r.notes.map { $0.kind.rawValue })
+    let king = r.notes.filter { $0.wave == 5 }.count
+    print(String(format: "rhythm %@: %.0f bpm, %.0f s, %d moves (%d for the king), smallest gap %d beats, kinds %@",
+                 lv.rawValue, r.bpm, secs, r.notes.count, king, gaps.min() ?? 0, kinds.sorted().joined(separator: ",")))
+    if secs < 240 || secs > 330 { aimProblems.append(String(format: "rhythm %@: the round is %.0f s, not about 5 minutes", lv.rawValue, secs)) }
+    if (gaps.min() ?? 0) < 2 { aimProblems.append("rhythm \(lv.rawValue): two moves closer than 2 beats") }
+    if kinds.count < 3 || king < 8 { aimProblems.append("rhythm \(lv.rawValue): missing kinds of moves or too few for the king") }
+  }
+  // the music: each kind of bar makes sound of the right length, not clipped
+  for (wave, label) in [(0, "count-in"), (1, "wave 1"), (3, "wave 3"), (5, "king"), (-1, "break"), (6, "end")] {
+    let bpm = 112.0
+    let b = RhythmSynth.bar(index: 5, wave: wave, bpm: bpm, cues: [(beat: 1, kind: .block)])
+    let rms = sqrt(b.map { $0 * $0 }.reduce(0, +) / Float(max(1, b.count)))
+    let peak = b.map { abs($0) }.max() ?? 0
+    let want = Int((60 / bpm * 4 * RhythmSynth.rate).rounded())
+    print(String(format: "rhythm music %@: %d samples, loudness %.3f, peak %.2f", label, b.count, rms, peak))
+    if b.count != want { aimProblems.append("rhythm music \(label): wrong length") }
+    if rms < 0.01 { aimProblems.append("rhythm music \(label): almost silent") }
+    if peak > 1.0 { aimProblems.append("rhythm music \(label): clips") }
+  }
+  // a whole round in the game, played by a pretend player: each move on time, a bit late, early, or not at all
+  func play(_ lv: Rhythm.Level, offsets: [Double?], pictures: Bool) -> (Rhythm.Result?, [String], Double) {
+    let game = Game()
+    let cam = SCNNode(); cam.camera = SCNCamera(); cam.camera?.zNear = 0.01
+    cam.simdPosition = simd_float3(0, 1.4, 0)
+    cam.look(at: SCNVector3(0, 0.3, -1.6))
+    game.scene.rootNode.addChildNode(cam)
+    game.scene.background.contents = UIColor(white: 0.35, alpha: 1)
+    game.camera = cam.simdWorldTransform
+    game.rhythmLevel = lv
+    var log: [String] = []
+    var started = false
+    game.onRhythmStart = { _ in started = true }
+    game.onRhythmEvent = { name, info in
+      guard name != "beat" else { return }
+      let v: Any? = info["name"] ?? info["wave"]
+      log.append(name + " " + (v.map { "\($0)" } ?? ""))
+    }
+    game.update(dt: 1 / 30)
+    game.placeTarget(at: simd_float3(0, 0, -1.6))
+    let t0 = clockT
+    var acted = Set<Int>()
+    var savedFire = false, savedKing = false
+    let r = pictures ? SCNRenderer(device: device, options: nil) : nil
+    r?.scene = game.scene; r?.pointOfView = cam
+    while clockT - t0 < 400 {
+      clockT += 1.0 / 30
+      game.update(dt: 1 / 30)
+      guard let rh = game.rhythm else { if game.rhythmResult != nil { break } else { continue } }
+      for n in rh.notes where !acted.contains(n.id) {
+        let off = offsets[n.id % offsets.count]
+        guard let o = off else { acted.insert(n.id); continue }
+        // the camera's picture of the move arrives a little after the move (here 60 ms)
+        if clockT >= n.time + o + 0.06 { acted.insert(n.id); game.rhythmTestAct(n.kind, at: n.time + o) }
+      }
+      if let r = r {
+        if !savedFire, let n = rh.showing(clockT), n.kind == .fire, clockT > n.time - 0.1 {
+          savedFire = true
+          let img = r.snapshot(atTime: 0, with: CGSize(width: 480, height: 360), antialiasingMode: .multisampling4X)
+          try? img.pngData()?.write(to: outDir.appendingPathComponent("rhythm-fire-cue.png"))
+        }
+        if !savedKing, rh.currentWave == 5, let n = rh.showing(clockT), n.kind == .block, clockT > n.time - 0.3 {
+          savedKing = true
+          let img = r.snapshot(atTime: 0, with: CGSize(width: 480, height: 360), antialiasingMode: .multisampling4X)
+          try? img.pngData()?.write(to: outDir.appendingPathComponent("rhythm-king.png"))
+          let gold = goldShare(img)
+          print(String(format: "rhythm king: golden share %.1f%%", gold * 100))
+          if gold < 0.005 { aimProblems.append("rhythm king: the king does not show") }
+        }
+      }
+    }
+    if !started { aimProblems.append("rhythm \(lv.rawValue): the song never started") }
+    return (game.rhythmResult, log, clockT - t0)
+  }
+  // 小朋友: Perfect within 150 ms, Good within 300 ms
+  let kidOffsets: [Double?] = [0, 0.1, -0.12, 0.22, -0.26, 0.05, nil, 0, 0.35, 0.14]
+  let (kres, klog, ksecs) = play(.kid, offsets: kidOffsets, pictures: true)
+  // 大人: Perfect within 80 ms, Good within 170 ms
+  let adultOffsets: [Double?] = [0, 0.05, -0.07, 0.12, -0.15, 0.2, 0, 0, 0.03, -0.02]
+  let (ares, _, _) = play(.adult, offsets: adultOffsets, pictures: false)
+  func expect(_ lv: Rhythm.Level, _ offs: [Double?], _ res: Rhythm.Result?) {
+    guard let res = res else { aimProblems.append("rhythm \(lv.rawValue): the round never finished"); return }
+    let chart = Rhythm(level: lv, start: 0)
+    let pw = lv == .kid ? 0.15 : 0.08, gw = lv == .kid ? 0.30 : 0.17
+    var p = 0, g = 0, m = 0
+    for n in chart.notes {
+      guard let o = offs[n.id % offs.count] else { m += 1; continue }
+      if abs(o) <= pw + 1e-9 { p += 1 } else if abs(o) <= gw + 1e-9 { g += 1 } else { m += 1 }
+    }
+    print("rhythm \(lv.rawValue) result: " + Game.resultLine(res) + String(format: "　打倒 %d　expected P %d G %d M %d", res.defeated, p, g, m))
+    if res.perfect != p || res.good != g || res.miss != m {
+      aimProblems.append("rhythm \(lv.rawValue): judged P \(res.perfect) G \(res.good) M \(res.miss), expected P \(p) G \(g) M \(m)")
+    }
+    if lv == .kid && res.score != 100 * p + 50 * g { aimProblems.append("rhythm kid: score \(res.score), expected \(100 * p + 50 * g)") }
+    if lv == .adult && res.score <= 100 * p + 50 * g { aimProblems.append("rhythm adult: no combo bonus in the score") }
+    if res.defeated < 3 { aimProblems.append("rhythm \(lv.rawValue): a good player brought down only \(res.defeated) monsters") }
+  }
+  expect(.kid, kidOffsets, kres)
+  expect(.adult, adultOffsets, ares)
+  print(String(format: "rhythm kid round: %.0f s in the game; ", ksecs) + klog.prefix(6).joined(separator: " | "))
+  // a gesture through the real hand path: an open palm on a block beat counts as a block
+  let game = Game()
+  game.camera = matrix_identity_float4x4
+  game.rhythmLevel = .kid
+  game.update(dt: 1 / 30)
+  game.placeTarget(at: simd_float3(0, -1, -1.6))
+  game.update(dt: 1 / 30)
+  if let rh = game.rhythm, let n = rh.notes.first(where: { $0.kind == .block }) {
+    while clockT < n.time - 0.05 { clockT += 1.0 / 30; game.update(dt: 1 / 30) }
+    var h = HandIntent()
+    h.palm = true; h.palmAt = simd_float3(0, 0, -0.45); h.palmEdgeAt = simd_float3(0.11, 0, -0.45); h.handAt = h.palmAt; h.handSize = 0.15
+    for _ in 0..<4 { clockT += 1.0 / 30; game.hands(h, pictureT: clockT - 0.04); game.update(dt: 1 / 30) }
+    let g = game.rhythm?.notes.first(where: { $0.id == n.id })?.grade
+    print("rhythm hand path: open palm on the first bomb beat -> \(g?.rawValue ?? "not judged")")
+    if g == nil || g == .miss { aimProblems.append("rhythm hand path: an open palm on the beat did not count as a block") }
+  } else {
+    aimProblems.append("rhythm hand path: the song did not start")
+  }
 }
 
 func monsterTest() {

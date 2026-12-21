@@ -59,6 +59,11 @@ public class VrStageModule: Module {
       Prop("calibrate") { (view: VrStageView, on: Bool) in
         view.calibrate = on
       }
+
+      // 節奏模式: "kid" (小朋友) or "adult" (大人); empty is free play
+      Prop("mode") { (view: VrStageView, mode: String) in
+        view.mode = mode
+      }
     }
   }
 }

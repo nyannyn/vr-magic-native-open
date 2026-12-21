@@ -25,6 +25,8 @@ export default function App() {
   const [last, setLast] = useState<LastPlay>({});
   const [note, setNote] = useState('');
   const [lens, setLens] = useState<LensSettings>(LENS_DEFAULT);
+  // 節奏模式：kid（小朋友）、adult（大人）；空字串是自由練習
+  const [mode, setMode] = useState<'kid' | 'adult' | ''>('');
 
   useEffect(() => {
     if (screen === 'lens') setLens(readLens());
@@ -89,6 +91,7 @@ export default function App() {
         <VrStage
           style={styles.root}
           stereo
+          mode={mode}
           onStatus={(e) => {
             const s = e.nativeEvent.status;
             if (s !== 'ready' && s !== 'live') setStatus(s);
@@ -174,13 +177,22 @@ export default function App() {
         觀戰畫面（同一個 Wi-Fi 的電腦打開）：{url ? <Text style={styles.url}>{url}</Text> : '沒有連 Wi-Fi'}
       </Text>
       <Text style={styles.line}>每局都會錄平面影片，按「結束」後存到照片。</Text>
-      <Pressable style={styles.start} onPress={() => setScreen('play')}>
-        <Text style={styles.startText}>開始</Text>
+      <Pressable style={styles.start} onPress={() => { setMode('kid'); setScreen('play'); }}>
+        <Text style={styles.startText}>節奏模式・小朋友</Text>
+        <Text style={styles.startSub}>慢歌、判定寬，約 5 分鐘</Text>
+      </Pressable>
+      <Pressable style={[styles.start, styles.startAdult]} onPress={() => { setMode('adult'); setScreen('play'); }}>
+        <Text style={styles.startText}>節奏模式・大人</Text>
+        <Text style={styles.startSub}>快歌、判定嚴，連擊分數加倍</Text>
+      </Pressable>
+      <Pressable style={styles.again} onPress={() => { setMode(''); setScreen('play'); }}>
+        <Text style={styles.smallText}>自由練習</Text>
       </Pressable>
       <Pressable style={styles.again} onPress={() => setScreen('lens')}>
         <Text style={styles.smallText}>眼鏡設定（間距、變形、色差）</Text>
       </Pressable>
-      <Text style={styles.hint}>開始後：點螢幕放練習靶，長按切換雙眼／單眼，左上角「結束」存這一局。</Text>
+      <Text style={styles.hint}>節奏模式：雞排怪出現後音樂就開始。聽提示音、看雞排怪的動作，在拍子上出招：舉手丟炸彈＝張開手擋，變紅＝握拳再張開丟火球，變藍＝比手指雷射。</Text>
+      <Text style={styles.hint}>長按切換雙眼／單眼，左上角「結束」存這一局。</Text>
     </View>
   );
 }
@@ -195,6 +207,8 @@ const styles = StyleSheet.create({
   note: { color: '#9fe3a6', marginTop: 8 },
   start: { marginTop: 18, backgroundColor: '#ff3b5c', borderRadius: 12, paddingVertical: 14, alignItems: 'center' },
   startText: { color: '#fff', fontSize: 20, fontWeight: '700' },
+  startSub: { color: 'rgba(255,255,255,0.8)', fontSize: 13, marginTop: 2 },
+  startAdult: { backgroundColor: '#6a3bff' },
   again: { marginTop: 14, paddingVertical: 12, backgroundColor: '#232a38', borderRadius: 10, alignItems: 'center' },
   smallText: { color: '#fff', fontSize: 16 },
   hint: { color: '#6f7f99', marginTop: 12, fontSize: 13 },

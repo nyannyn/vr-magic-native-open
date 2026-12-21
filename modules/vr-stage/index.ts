@@ -9,6 +9,8 @@ export type VrStageProps = ViewProps & {
   stereo?: boolean;
   /** 眼鏡設定畫面：顯示格線和紅十字，不錄這一局 */
   calibrate?: boolean;
+  /** 節奏模式：kid（小朋友，慢、判定寬）或 adult（大人，快、判定嚴、連擊加倍）；不給就是自由練習 */
+  mode?: 'kid' | 'adult' | '';
   onStatus?: (e: { nativeEvent: VrStageStatus }) => void;
 };
 

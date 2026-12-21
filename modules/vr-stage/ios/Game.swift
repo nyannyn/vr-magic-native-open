@@ -481,6 +481,8 @@ final class Game {
     guard targetPlaced, targetAlive else { return }
     let t = Game.now()
     followGround(t)
+    if let r = rhythm { rhythmPose(r, t); return }
+    if rhythmLevel != nil { return } // waiting for the song: it stands still
     var moving = false
     if t >= restUntil && !charging {
       if goal == nil { goal = pickGoal() }
@@ -577,6 +579,8 @@ final class Game {
   private func hitTarget(_ dmg: Float) {
     guard targetPlaced, targetAlive else { return }
     count("hit")
+    // 節奏模式: the beat judges the damage; a hit only flashes
+    if rhythm != nil { flashUntil = Game.now() + 0.12; return }
     targetHp = max(0, targetHp - dmg)
     // it flashes and scurries off somewhere else (under a steady laser it blinks, not stays white)
     if Game.now() >= flashUntil + 0.25 {
@@ -615,7 +619,7 @@ final class Game {
   static let throwHand = simd_float3(0.085, 0.1, 0) // the right hand, in its arm's space
 
   private func updateTarget() {
-    guard targetPlaced, targetAlive else { return }
+    guard targetPlaced, targetAlive, rhythm == nil, rhythmLevel == nil else { return }
     let t = Game.now()
     let left = nextShot - t
     if left < Game.windUpSecs && !charging {
@@ -684,7 +688,7 @@ final class Game {
     return n
   }
 
-  private func incomingOilBomb(from start: simd_float3) {
+  private func incomingOilBomb(from start: simd_float3, secs: Double? = nil, blocked: (() -> Bool?)? = nil) {
     let node = Game.oilBomb()
     node.simdPosition = start
     // little drops of oil trailing behind it
@@ -698,7 +702,7 @@ final class Game {
     node.addParticleSystem(trail)
     flyingBomb = node
     var s: Float = 0
-    let dur = Float(max(0.75, Double(simd_distance(start, camPos)) / 3.2))
+    let dur = Float(secs ?? max(0.75, Double(simd_distance(start, camPos)) / 3.2))
     var last = start
     addEffect(node) { [weak self] dt in
       guard let self = self else { return false }
@@ -716,6 +720,16 @@ final class Game {
       if let sp = node.childNode(withName: "spark", recursively: false) { sp.opacity = CGFloat(0.6 + 0.4 * Float.random(in: 0...1)) }
       if s >= 1 {
         let oil = UIColor(red: 1, green: 0.72, blue: 0.18, alpha: 1)
+        if let judged = blocked {
+          // 節奏模式: the beat already decided; a late judgement shows as a plain splash
+          if judged() == true {
+            self.burst(p, UIColor(red: 0.8, green: 0.89, blue: 1, alpha: 1), mine: false)
+            self.burst(p, oil, count: 120, mine: false)
+          } else {
+            self.burst(p, oil, count: 200, mine: false)
+          }
+          return false
+        }
         if Game.now() < self.shieldUntil {
           self.burst(p, UIColor(red: 0.8, green: 0.89, blue: 1, alpha: 1), mine: false)
           self.burst(p, oil, count: 120, mine: false)
@@ -855,7 +869,7 @@ final class Game {
       if self.targetPlaced && self.targetAlive && simd_distance(node.simdPosition, self.targetCenter) < 0.25 {
         self.burst(node.simdPosition, color)
         self.hitTarget(Game.fireDamage)
-        self.say("打中雞排怪 −\(Int(Game.fireDamage))")
+        if self.rhythm == nil { self.say("打中雞排怪 −\(Int(Game.fireDamage))") }
         return false
       }
       if let l = landing, gone >= landAt {
@@ -992,8 +1006,8 @@ final class Game {
     if t < shieldUntil || t < shieldCoolUntil { return }
     if mp < Game.shieldCost { say("魔力不夠（護盾要 \(Int(Game.shieldCost))）"); return }
     mp -= Game.shieldCost
-    shieldUntil = t + Game.shieldSecs
-    shieldCoolUntil = t + Game.shieldCooldown
+    shieldUntil = t + (rhythm != nil ? Game.rhythmShieldSecs : Game.shieldSecs)
+    shieldCoolUntil = t + (rhythm != nil ? Game.rhythmShieldSecs + 0.05 : Game.shieldCooldown)
     count("shield", ms: ms)
     let blue = UIColor(red: 0.44, green: 0.66, blue: 1, alpha: 1)
     // a round magic circle held up in front of the open palm: a faint glowing disc, a band of runes and an
@@ -1091,6 +1105,7 @@ final class Game {
     if mp < Game.laserStartCost { say("魔力不夠，雷射射不出來"); return }
     mp -= Game.laserStartCost
     beamOn = true
+    beamStartedAt = t
     count("laser", ms: ms)
     beamTick = 0
     beamFrom = from
@@ -1122,6 +1137,8 @@ final class Game {
   private func updateBeam(_ dt: Float) {
     guard beamOn else { return }
     if Game.now() - beamLastSeen > Game.laserGrace { stopBeam(); return }
+    // 節奏模式: a short zap, so the next laser beat needs a new point
+    if rhythm != nil && Game.now() - beamStartedAt > Game.rhythmZapSecs { stopBeam(); beamCoolUntil = Game.now() + 0.1; return }
     mp -= Game.laserMpPerSec * dt
     if mp <= 0 { mp = 0; stopBeam(); say("魔力用完了，雷射停了"); return }
     let hitD = beamHitDistance()
@@ -1231,6 +1248,12 @@ final class Game {
     }
     let votes = recent.filter { $0 == kind }.count
     let agreed = votes >= Game.voteNeed
+    lastPictureT = pictureT ?? t
+    // 節奏模式: an open palm newly held up counts as a block when the beat asks for one (not the fist opening into a
+    // fireball), whether or not a shield is already up
+    let palmAgreed = kind == "palm" && votes >= Game.quickNeed
+    if palmAgreed && !prevPalmAgreed && !fistReady(t) { rhythmAct(.block, at: firstSeen["palm"] ?? t) }
+    prevPalmAgreed = palmAgreed
     palmRun = h.palm && h.aim == nil ? palmRun + 1 : 0
     if let at = h.palmAt ?? h.fistAt ?? h.handAt { lastHandAt = at; lastHandTime = t }
     if !recent.contains("palm") { palmUsed = false }
@@ -1251,6 +1274,7 @@ final class Game {
       } else if votes >= Game.quickNeed {
         let ms = castMs("point")
         hideCharge()
+        rhythmAct(.laser, at: firstSeen["point"] ?? t)
         startBeam(from: aim.from, dir: aim.dir, ms: ms)
       } else {
         showCharge("point", at: aim.from, votes: votes)
@@ -1263,6 +1287,7 @@ final class Game {
       fistSeenAt = -10
       hideCharge()
       lastFireWay = "throw"
+      rhythmAct(.fire, at: lastPictureT ?? t)
       castFireball(from: thrown.at, ms: (thrown.secs * 1000).rounded())
       return
     }
@@ -1286,6 +1311,7 @@ final class Game {
       palmUsedAt = t
       hideCharge()
       lastFireWay = "open"
+      rhythmAct(.fire, at: firstSeen["palm"] ?? t)
       castFireball(from: from, ms: ms)
       return
     }
@@ -1340,10 +1366,236 @@ final class Game {
     return nil
   }
 
+  // ---------- 節奏模式 (asked 12-21) ----------
+  /// set by the view before the play: nil is free play
+  var rhythmLevel: Rhythm.Level? { didSet { if rhythmLevel != nil { nextShot = .infinity } } }
+  private(set) var rhythm: Rhythm?
+  private(set) var rhythmResult: Rhythm.Result?
+  /// told when the song is about to start (the view starts the music), and of each beat judged and the end (log)
+  var onRhythmStart: ((Rhythm) -> Void)?
+  var onRhythmEvent: ((String, [String: Any]) -> Void)?
+  var onRhythmBlip: ((Bool) -> Void)?
+  static let rhythmShieldSecs: Double = 0.7, rhythmZapSecs: Double = 0.5, rhythmLeadIn: Double = 3
+  private var prevPalmAgreed = false
+  private var lastPictureT: Double?
+  private var beamStartedAt: Double = 0
+  private var crown: SCNNode?
+  private var cueText = "", cueColor = UIColor.white
+  private var lastJudgeText = "", lastJudgeUntil: Double = 0
+
+  private func updateRhythm() {
+    let t = Game.now()
+    if let level = rhythmLevel, rhythm == nil, rhythmResult == nil, targetPlaced {
+      let r = Rhythm(level: level, start: t + Game.rhythmLeadIn)
+      rhythm = r
+      dropHeldBomb()
+      target.isHidden = true // it comes out with the first wave
+      mp = Game.maxMp
+      onRhythmEvent?("rhythmStart", ["level": level.rawValue, "bpm": r.bpm, "notes": r.notes.count,
+                                     "seconds": (r.endTime - r.start).rounded()])
+      onRhythmStart?(r)
+      hud.shout(level == .kid ? "節奏模式・小朋友" : "節奏模式・大人", color: UIColor(red: 1, green: 0.83, blue: 0.42, alpha: 1), secs: 2)
+    }
+    guard let r = rhythm else { return }
+    mp = Game.maxMp // moves cost nothing here: only the timing counts
+    for e in r.update(t) { handle(e, r, t) }
+  }
+
+  private func handle(_ e: Rhythm.Event, _ r: Rhythm, _ t: Double) {
+    let gold = UIColor(red: 1, green: 0.83, blue: 0.42, alpha: 1)
+    switch e {
+    case .section(let s):
+      hud.shout(s.name, color: gold, secs: 1.4)
+      if (1...5).contains(s.wave) {
+        // a new monster for each wave; the last one is the cutlet king, bigger, with a crown
+        setKing(s.wave == 5)
+        targetHp = Game.maxHp
+        targetAlive = true
+        bagOn()
+        target.simdPosition = home
+        target.isHidden = false
+        burst(home + simd_float3(0, 0.1, 0), gold, count: 200)
+      }
+      onRhythmEvent?("section", ["name": s.name, "wave": s.wave])
+    case .cue(let n):
+      switch n.kind {
+      case .block:
+        cueText = "張開手擋！"; cueColor = UIColor(red: 0.6, green: 0.8, blue: 1, alpha: 1)
+        if arms.count > 1 {
+          heldBomb?.removeFromParentNode()
+          let b = Game.oilBomb()
+          b.simdPosition = Game.throwHand + simd_float3(0, 0.03, 0)
+          b.simdScale = simd_float3(repeating: 0.5)
+          arms[1].addChildNode(b)
+          heldBomb = b
+        }
+      case .fire: cueText = "火球！握拳再張開"; cueColor = UIColor(red: 1, green: 0.5, blue: 0.2, alpha: 1)
+      case .laser: cueText = "比手指雷射！"; cueColor = UIColor(red: 1, green: 0.45, blue: 0.7, alpha: 1)
+      }
+    case .throwBomb(let n, let secs):
+      let from = heldBomb?.simdWorldPosition ?? targetCenter
+      heldBomb?.removeFromParentNode(); heldBomb = nil
+      throwAt = t
+      count("oilBomb")
+      let id = n.id
+      incomingOilBomb(from: from, secs: secs) { [weak self] in
+        guard let g = self?.rhythm?.notes.first(where: { $0.id == id })?.grade else { return nil }
+        return g != .miss
+      }
+    case .judged(let n, let combo):
+      let color: UIColor
+      switch n.grade ?? .miss {
+      case .perfect: color = gold
+      case .good: color = UIColor(red: 0.55, green: 0.95, blue: 0.6, alpha: 1)
+      case .miss: color = UIColor(white: 0.7, alpha: 1)
+      }
+      var text = (n.grade ?? .miss).rawValue
+      if combo >= 5 { text += "  \(combo) 連擊" }
+      hud.shout(text, color: color, secs: 0.5)
+      lastJudgeText = text; lastJudgeUntil = t + 0.6
+      if n.grade == .miss && n.kind == .block {
+        hud.flash(.red, strength: 0.2)
+        haptic.impactOccurred(intensity: 0.7)
+      }
+      if n.kind != .block && n.grade != .miss {
+        targetHp = Float(r.monsterHealth) * Game.maxHp
+        if monsterBagged && targetHp <= Game.maxHp / 2 { shedBag() }
+      }
+      onRhythmBlip?(n.grade != .miss)
+      var o: [String: Any] = ["kind": n.kind.rawValue, "grade": (n.grade ?? .miss).rawValue, "wave": n.wave, "combo": combo]
+      if let off = n.offsetMs { o["offsetMs"] = off }
+      onRhythmEvent?("beat", o)
+    case .waveEnd(let w, let down):
+      dropHeldBomb()
+      if down {
+        burst(targetCenter, gold, count: 600)
+        hud.shout(w == 5 ? "打倒雞排王！" : "打倒雞排怪！", color: gold, secs: 1.5)
+      } else {
+        hud.shout(w == 5 ? "雞排王跑掉了" : "雞排怪跑掉了", color: UIColor(white: 0.85, alpha: 1), secs: 1.5)
+      }
+      target.isHidden = true
+      onRhythmEvent?("waveEnd", ["wave": w, "defeated": down])
+    case .finished(let res):
+      rhythmResult = res
+      rhythm = nil
+      setKing(false)
+      target.isHidden = true
+      hud.shout("結束！", color: gold, secs: 2)
+      say(Game.resultLine(res), secs: 600)
+      onRhythmEvent?("rhythmEnd", res.dict)
+    }
+  }
+
+  static func resultLine(_ r: Rhythm.Result) -> String {
+    "分數 \(r.score)　答對率 \(Int((r.hitRate * 100).rounded()))%　Perfect \(r.perfect)　Good \(r.good)　Miss \(r.miss)　最高連擊 \(r.maxCombo)"
+  }
+
+  /// she did a move (from the hand detections); `at` is when the camera first saw it
+  private func rhythmAct(_ kind: Rhythm.Kind, at: Double) {
+    guard let r = rhythm, let e = r.act(kind, at: at) else { return }
+    handle(e, r, Game.now())
+  }
+
+  /// for the Mac test: a move done at `at` without going through the hand pictures
+  func rhythmTestAct(_ kind: Rhythm.Kind, at: Double) { rhythmAct(kind, at: at) }
+
+  /// standing on its spot, bouncing to the beat; red before a fireball beat, blue before a laser beat, its arm up
+  /// with a growing oil drop before a bomb
+  private func rhythmPose(_ r: Rhythm, _ t: Double) {
+    let ph = Float(r.beatPhase(t))
+    let bounce = pow(1 - ph, 3)
+    face.simdPosition = simd_float3(0, Game.bodyY + 0.03 * bounce, 0)
+    face.simdScale = simd_float3(1 + 0.05 * bounce, 1 - 0.05 * bounce, 1)
+    let cue = r.showing(t)
+    var armUp: Float = 0
+    var glow = UIColor.black
+    if let n = cue {
+      let k = Float(min(1, max(0, (t - n.cueTime) / max(0.01, n.time - n.cueTime))))
+      switch n.kind {
+      case .block:
+        armUp = min(1, k * 2)
+        heldBomb?.simdScale = simd_float3(repeating: 0.5 + 0.5 * k)
+      case .fire: glow = UIColor(red: 0.55 * CGFloat(k), green: 0.1 * CGFloat(k), blue: 0, alpha: 1)
+      case .laser: glow = UIColor(red: 0.1 * CGFloat(k), green: 0.2 * CGFloat(k), blue: 0.6 * CGFloat(k), alpha: 1)
+      }
+    }
+    if arms.count > 1 {
+      arms[0].simdOrientation = simd_quatf(angle: 0.25 * bounce, axis: simd_float3(0, 0, 1))
+      let since = Float(t - throwAt)
+      if armUp > 0 {
+        arms[1].simdOrientation = simd_quatf(angle: 0.75 * armUp, axis: simd_float3(0, 0, 1)) * simd_quatf(angle: -0.5 * armUp, axis: simd_float3(1, 0, 0))
+      } else if since < 0.35 {
+        arms[1].simdOrientation = simd_quatf(angle: 0.9 * sin(.pi * since / 0.35), axis: simd_float3(1, 0, 0))
+      } else {
+        arms[1].simdOrientation = simd_quatf(angle: -0.25 * bounce, axis: simd_float3(0, 0, 1))
+      }
+    }
+    if t < flashUntil { glow = UIColor(white: 0.75, alpha: 1) }
+    bodyMats.forEach { $0.emission.contents = glow }
+  }
+
+  /// the king: half again as big, with a gold crown
+  private func setKing(_ on: Bool) {
+    if on && crown == nil {
+      let c = SCNNode()
+      let gold = SCNMaterial()
+      gold.lightingModel = .phong
+      gold.diffuse.contents = UIColor(red: 1, green: 0.8, blue: 0.2, alpha: 1)
+      gold.emission.contents = UIColor(red: 0.45, green: 0.3, blue: 0.0, alpha: 1)
+      gold.specular.contents = UIColor.white
+      let band = SCNCylinder(radius: 0.055, height: 0.022); band.materials = [gold]
+      c.addChildNode(SCNNode(geometry: band))
+      for i in 0..<5 {
+        let a = Float(i) / 5 * 2 * .pi
+        let spike = SCNCone(topRadius: 0, bottomRadius: 0.014, height: 0.04); spike.materials = [gold]
+        let sn = SCNNode(geometry: spike)
+        sn.simdPosition = simd_float3(cos(a) * 0.05, 0.03, sin(a) * 0.05)
+        c.addChildNode(sn)
+      }
+      c.enumerateHierarchy { n, _ in n.categoryBitMask |= Game.monsterLight }
+      c.simdPosition = simd_float3(0, 0.125, 0)
+      face.addChildNode(c)
+      crown = c
+    }
+    crown?.isHidden = !on
+    target.simdScale = simd_float3(repeating: on ? 1.5 : 1)
+  }
+
+  /// 節奏模式: the bag just bursts off (no bag to pick up in the middle of a song)
+  private func shedBag() {
+    guard monsterBagged else { return }
+    monsterBagged = false
+    bag.isHidden = true
+    count("bagOff")
+    burst(bag.simdWorldPosition, UIColor(white: 0.95, alpha: 1), count: 160, mine: false)
+  }
+
+  /// what the HUD says during the song, or nil outside it
+  private func rhythmHud(_ t: Double) -> (String, String, UIColor)? {
+    if let r = rhythm {
+      let wave = r.currentWave == 5 ? "雞排王" : r.currentWave > 0 ? "第 \(r.currentWave) 波" : "預備"
+      var bars = "\(wave)　分數 \(r.score)　連擊 \(r.combo)"
+      if r.multiplier > 1 { bars += " ×\(r.multiplier)" }
+      if r.currentWave > 0 && !target.isHidden { bars += "　HP \(Int((r.monsterHealth * 100).rounded()))" }
+      if let n = r.showing(t), n.time > t - 0.15 {
+        let left = n.time - t
+        let beats = max(0, Int(ceil(left / r.beatSecs - 0.05)))
+        return (bars, beats > 0 ? "\(cueText)　\(beats)" : cueText, cueColor)
+      }
+      if t < r.start { return (bars, "跟著拍子做：張手擋炸彈、握拳張開丟火球、比手指雷射", UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1)) }
+      return (bars, t < lastJudgeUntil ? lastJudgeText : "聽提示音，在拍子上出招", UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1))
+    }
+    if let res = rhythmResult {
+      return ("結束　分數 \(res.score)　打倒 \(res.defeated) 隻", Game.resultLine(res), UIColor(red: 1, green: 0.83, blue: 0.42, alpha: 1))
+    }
+    return nil
+  }
+
   // ---------- every frame ----------
   func update(dt: Float) {
     rig.simdTransform = camera
     if mp < Game.maxMp && !beamOn { mp = min(Game.maxMp, mp + Game.mpPerSec * dt) }
+    updateRhythm()
     updateTarget()
     moveMonster(dt)
     updateBags()
@@ -1363,6 +1615,10 @@ final class Game {
 
   private func drawHud() {
     let t = Game.now()
+    if let h = rhythmHud(t) {
+      hud.set(bars: h.0, line: h.1, lineColor: h.2, stats: statsText)
+      return
+    }
     var bars = "我 \(Int(hp.rounded()))　魔力 \(Int(mp))"
     if targetPlaced { bars += "　雞排怪 \(targetAlive ? Int(targetHp.rounded()) : 0)" }
     if bagsCollected > 0 { bars += "　紙袋 \(bagsCollected)" }

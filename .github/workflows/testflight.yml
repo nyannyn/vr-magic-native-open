@@ -118,7 +118,7 @@ jobs:
             -Fsystem "$SDK/System/iOSSupport/System/Library/Frameworks" \
             -Xlinker -rpath -Xlinker /System/iOSSupport/System/Library/Frameworks \
             -swift-version 5 \
-            Game.swift Hud.swift HandPose.swift HandAim.swift CameraGeometry.swift LensFix.swift HeadPredict.swift Recorder.swift LiveServer.swift PlayVideo.swift PlayPack.swift Occluder.swift ShieldArt.swift FireArt.swift CutletArt.swift ImpactArt.swift \
+            Game.swift Hud.swift HandPose.swift HandAim.swift CameraGeometry.swift LensFix.swift HeadPredict.swift Recorder.swift LiveServer.swift PlayVideo.swift PlayPack.swift Occluder.swift ShieldArt.swift FireArt.swift CutletArt.swift ImpactArt.swift Rhythm.swift RhythmMusic.swift \
             ../../../tools/visual-test/main.swift -o "$RUNNER_TEMP/visual-test"
       - name: Run it
         run: |
@@ -137,9 +137,10 @@ jobs:
           git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "visual test for ${GITHUB_SHA}"
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ci-shots
 
+  # 打包上傳只在手動按 Run workflow 時做（推程式只跑檢查和 Mac 測試），由她決定什麼時候要新版本
   testflight:
     needs: [checks, changes]
-    if: ${{ needs.changes.outputs.app == 'true' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.app == 'true' }}
     # built on GitHub's own Mac instead of Expo's build servers (Expo's free builds for the month are used up)
     runs-on: macos-latest
     timeout-minutes: 90

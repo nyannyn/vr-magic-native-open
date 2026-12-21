@@ -22,6 +22,18 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     }
   }
 
+  /// 節奏模式: "kid" or "adult"; anything else is free play (set by the start screen before the play)
+  var mode = "" {
+    didSet {
+      switch mode {
+      case "kid": game.rhythmLevel = .kid
+      case "adult": game.rhythmLevel = .adult
+      default: game.rhythmLevel = nil
+      }
+    }
+  }
+  private var music: RhythmMusic?
+
   /// ARKit's own view: runs the session and keeps the camera picture and camera in the shared scene up to date.
   /// It sits under leftEye and is only seen when the scene has no camera picture of its own (see arShowsLeft).
   /// With the lens pass on it, the left eye came out moved far to the right (0.1.0 (12)), so both eyes are now
@@ -178,6 +190,25 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
       }
     }
     game.onCharge = { [weak self] what, ms in self?.recorder?.event("charge", ["gesture": what, "ms": ms]) }
+    // 節奏模式: the song starts when the monster has its spot; the beats and the result go into the log
+    game.onRhythmStart = { [weak self] r in
+      guard let self = self else { return }
+      self.music?.stop()
+      let m = RhythmMusic(rhythm: r)
+      let ok = m.start()
+      self.music = ok ? m : nil
+      self.recorder?.event("music", ["on": ok, "outputDelayMs": (m.outputDelay * 1000).rounded()])
+      if !ok { self.game.say("沒有聲音也可以玩：看雞排怪的提示出招", secs: 4) }
+    }
+    game.onRhythmBlip = { [weak self] good in self?.music?.blip(good: good) }
+    game.onRhythmEvent = { [weak self] name, info in
+      guard let self = self else { return }
+      self.recorder?.event(name, info)
+      if name == "rhythmEnd" {
+        self.music?.stop(); self.music = nil
+        if let res = self.game.rhythmResult { self.emit("結果：" + Game.resultLine(res)) }
+      }
+    }
     // where a fireball that misses strikes the room: ARKit finds the first surface along its line, from the planes
     // it has found and the ones it can make out on the spot (with a LiDAR phone, from real depth)
     game.surfaceHit = { [weak self] from, dir, far in
@@ -377,6 +408,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     left.session.pause()
     motion.stopDeviceMotionUpdates()
     UIApplication.shared.isIdleTimerDisabled = false
+    music?.stop(); music = nil
     recorder?.stop()
     recorder = nil
   }
