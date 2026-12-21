@@ -355,8 +355,12 @@ do {
   func run(_ n: Int, _ f: (Int) -> HandIntent) -> [HandIntent] { (0..<n).map(f) }
   let still = { (k: Int) in hand(0.05, -0.1) }
   var seqs: [Seq] = []
-  // fist held, then opened and kept open for 1 s: one fireball, then the shield (her 0.1.0 (22) log)
+  // fist held, then opened and kept open for 1 s: one fireball and no shield (asked 12-21 after (33))
   seqs.append(Seq(name: "fist then open", steps: run(30) { _ in hand(0.05, -0.1, fist: true) } + run(60) { _ in hand(0.05, -0.1, palm: true) },
+                  want: ["fireball": 1, "shield": 0]))
+  // the same, then the hand put down and opened again: now the shield
+  seqs.append(Seq(name: "fireball, hand down, open again", steps: run(30) { _ in hand(0.05, -0.1, fist: true) } + run(20) { _ in hand(0.05, -0.1, palm: true) }
+                    + run(10) { _ in HandIntent() } + run(30) { _ in hand(0.05, -0.1, palm: true) },
                   want: ["fireball": 1, "shield": 1]))
   // fist, opened for a moment only (0.2 s): the fireball and no shield
   seqs.append(Seq(name: "fist then quick open", steps: run(30) { _ in hand(0.05, -0.1, fist: true) } + run(12) { _ in hand(0.05, -0.1, palm: true) } + run(30) { _ in HandIntent() },
@@ -400,12 +404,6 @@ do {
       game.update(dt: 1 / 60)
       if firstFire == nil, ((game.debugState["counts"] as? [String: Int])?["fireball"] ?? 0) > 0 { firstFire = i + 1 }
       if firstShield == nil, ((game.debugState["counts"] as? [String: Int])?["shield"] ?? 0) > 0 { firstShield = i + 1 }
-    }
-    // her (25) log: the shield came about 0.42 s after the fireball when the palm stayed open
-    if sq.name == "fist then open", let f = firstFire, let sh = firstShield {
-      let gap = Double(sh - f) / 60
-      print(String(format: "fireball gestures: shield %.2f s after the fireball", gap))
-      if gap > 0.3 { aimProblems.append(String(format: "fireball gestures: the shield came %.2f s after the fireball (want 0.3 s or less)", gap)) }
     }
     let counts = (game.debugState["counts"] as? [String: Int]) ?? [:]
     var ok = true

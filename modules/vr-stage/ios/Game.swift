@@ -1202,7 +1202,7 @@ final class Game {
   }
   /// open palm detections in a row
   private var palmRun = 0
-  /// the palm that just threw a fireball raises no shield at once; kept open `shieldAfterFire` longer, it does
+  /// the palm that just threw a fireball raises no shield until the hand changes (12-21)
   /// (her 0.1.0 (22) log: fist then open, the shield never came while the hand stayed open)
   private var palmUsed = false
   private var palmUsedAt: Double = -10
@@ -1336,9 +1336,8 @@ final class Game {
     }
     if h.palm && t < shieldUntil { moveShield(center: h.palmAt, edge: h.palmEdgeAt) }
     if h.palm {
-      // free play: kept open a moment after the fireball, it raises the shield (she asked for that after (22));
-      // 節奏模式: not, the beat asks for each move on its own (a shield 0.25 s after each fireball, (33) 12-21)
-      if palmUsed && rhythm == nil && t - palmUsedAt >= Game.shieldAfterFire { palmUsed = false }
+      // the open hand that just threw a fireball raises no shield until the hand changes (put down, closed or
+      // pointing): she asked for that 12-21 after (33), in free play too (it replaces her (22) wish)
       if votes >= Game.quickNeed && !palmUsed && t >= shieldUntil && t >= shieldCoolUntil {
         let ms = castMs("palm")
         hideCharge()
