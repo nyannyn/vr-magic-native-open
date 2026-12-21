@@ -16,7 +16,7 @@ final class Rhythm {
 
   struct Note {
     let id: Int
-    let beat: Int
+    var beat: Int
     let kind: Kind
     let wave: Int
     /// when it is heard (and the move is due), CACurrentMediaTime clock
@@ -26,15 +26,22 @@ final class Rhythm {
     var offsetMs: Double?
     var cued = false
     var thrown = false
+    /// the lesson before the song (asked 12-21 after (35)): the monster shows the move (demo, not judged), then she
+    /// tries it (practice: judged and shown, not scored)
+    var practice = false
+    var demo = false
   }
 
-  /// one part of the song; `wave` 0 is the count-in, 1...4 the waves, 5 the king, -1 a break, 6 the end
+  /// one part of the song; `wave` 0 is the count-in, 1...4 the waves, 5 the king, -1 a break, 6 the end,
+  /// 10 / 11 / 12 the lesson for the bomb / fireball / laser
   struct Section {
     let name: String
     let wave: Int
-    let startBar: Int
+    var startBar: Int
     let bars: Int
   }
+  static func lessonWave(_ k: Kind) -> Int { k == .block ? 10 : k == .fire ? 11 : 12 }
+  static func lessonKind(_ w: Int) -> Kind? { w == 10 ? .block : w == 11 ? .fire : w == 12 ? .laser : nil }
 
   /// what the game should show, in the order it happened
   enum Event {
@@ -43,6 +50,8 @@ final class Rhythm {
     case throwBomb(Note, flightSecs: Double)
     case judged(Note, combo: Int)
     case waveEnd(wave: Int, defeated: Bool)
+    /// a lesson's tries are over: she got one (passed), or it plays the tries again, or it goes on anyway
+    case lesson(kind: Kind, passed: Bool, again: Bool)
     case finished(Result)
   }
 
@@ -109,6 +118,13 @@ final class Rhythm {
   private var waveDamageNeeded: [Int: Double] = [:]
   private var blocksHurt = Set<Int>()
   private(set) var currentWave = 0
+  /// guards what the music reads on its own queue (the sections and sounds of a bar) while a lesson is repeated
+  private let lock = NSLock()
+  /// the last bar the music has already made; a lesson repeated is put in after it
+  private var scheduledThrough = -1
+  private var lessonsDone = Set<Int>()
+  private var lessonAgain: [Int: Int] = [:]
+  static let lessonTries = 2, lessonAgainMax = 2
 
   init(level: Level, start: Double, seed: UInt64 = 20261221) {
     self.level = level
@@ -131,13 +147,30 @@ final class Rhythm {
   // ---------- the chart ----------
   private func build(seed: UInt64) {
     let kid = level == .kid
-    let waveBars = kid ? 16 : 20
-    let bossBars = kid ? 24 : 32
+    let waveBars = kid ? 14 : 18
+    let bossBars = kid ? 20 : 28
     var bar = 0
     func add(_ name: String, _ wave: Int, _ bars: Int) {
       sections.append(Section(name: name, wave: wave, startBar: bar, bars: bars)); bar += bars
     }
-    add("預備", 0, 4)
+    var lessonId = 100_000
+    add("預備", 0, 2)
+    // the lesson, one move at a time: the monster shows it, then she tries it twice (8 bars each)
+    for k in [Kind.block, .fire, .laser] {
+      let names: [Kind: String] = [.block: "教學：擋炸彈", .fire: "教學：火球", .laser: "教學：雷射"]
+      let w = Rhythm.lessonWave(k)
+      let b0 = bar
+      add(names[k] ?? "教學", w, 8)
+      for (r, isDemo) in [(6, true), (14, false), (22, false)] {
+        let beat = b0 * 4 + r
+        let t = start + Double(beat) * beatSecs
+        var n = Note(id: lessonId, beat: beat, kind: k, wave: w, time: t, cueTime: t - Double(Rhythm.lead(k)) * beatSecs)
+        n.practice = true; n.demo = isDemo
+        notes.append(n)
+        lessonId += 1
+      }
+    }
+    add("正式開始", 0, 2)
     for w in 1...4 {
       add("第 \(w) 波", w, waveBars)
       add(w == 4 ? "雞排王來了" : "休息一下", -1, w == 4 ? 4 : 2)
@@ -208,7 +241,15 @@ final class Rhythm {
     return sections.last { $0.startBar <= bar }
   }
 
-  /// for the music: the pattern sounds that fall in this bar (beat 0...3 in the bar)
+  /// for the music (its own queue): how full this bar's music is and the pattern sounds in it; marks it as made
+  func musicBar(_ bar: Int) -> (wave: Int, sounds: [(beat: Int, sound: Sound)]) {
+    lock.lock(); defer { lock.unlock() }
+    scheduledThrough = max(scheduledThrough, bar)
+    let w = sections.last { $0.startBar <= bar }?.wave ?? 0
+    return (w >= 10 ? 1 : w, barSounds(bar))
+  }
+
+  /// the pattern sounds that fall in this bar (beat 0...3 in the bar); the demo plays its sounds too
   func barSounds(_ bar: Int) -> [(beat: Int, sound: Sound)] {
     let lo = bar * 4, hi = lo + 4
     var out: [(beat: Int, sound: Sound)] = []
@@ -273,10 +314,15 @@ final class Rhythm {
     // a move not done in time is a miss (after waiting for the camera's late pictures)
     while nextJudge < notes.count, notes[nextJudge].grade != nil || notes[nextJudge].time + goodWindow + Rhythm.detectWait < now {
       if notes[nextJudge].grade == nil {
-        out.append(judge(nextJudge, grade: .miss, offset: nil))
+        if notes[nextJudge].demo {
+          notes[nextJudge].grade = .perfect // the monster's own showing: nothing to judge
+        } else {
+          out.append(judge(nextJudge, grade: .miss, offset: nil))
+        }
       }
       nextJudge += 1
     }
+    checkLessons(&out)
     if now >= endTime {
       finished = true
       out.append(.finished(result(now)))
@@ -293,13 +339,63 @@ final class Rhythm {
     for i in nextJudge..<notes.count {
       let n = notes[i]
       if n.time - goodWindow > at { break }
-      guard n.grade == nil, n.kind == kind else { continue }
+      guard n.grade == nil, n.kind == kind, !n.demo else { continue }
       let d = abs(at - n.time)
       if d <= goodWindow && d < bestD { best = i; bestD = d }
     }
     guard let i = best else { return nil }
     let off = (at - notes[i].time) * 1000
     return judge(i, grade: abs(off) / 1000 <= perfectWindow ? .perfect : .good, offset: off.rounded())
+  }
+
+  /// a lesson whose tries are all judged: one done in time passes it; none, and it plays the tries again (twice at
+  /// most, then it goes on anyway), put in right after the lesson so the song after it simply comes later
+  private func checkLessons(_ out: inout [Event]) {
+    for w in 10...12 where !lessonsDone.contains(w) {
+      guard let k = Rhythm.lessonKind(w) else { continue }
+      let tries = notes.filter { $0.wave == w && $0.practice && !$0.demo }
+      guard !tries.isEmpty, tries.allSatisfy({ $0.grade != nil }) else { continue }
+      let lastTries = tries.suffix(Rhythm.lessonTries)
+      let passed = lastTries.contains { $0.grade != .miss }
+      let again = lessonAgain[w, default: 0]
+      if passed || again >= Rhythm.lessonAgainMax || !repeatLesson(w, k) {
+        lessonsDone.insert(w)
+        out.append(.lesson(kind: k, passed: passed, again: false))
+      } else {
+        lessonAgain[w] = again + 1
+        out.append(.lesson(kind: k, passed: false, again: true))
+      }
+    }
+  }
+
+  /// six more bars of the lesson after its last part: two more tries. False when the music has already made those
+  /// bars (then it goes on).
+  private func repeatLesson(_ w: Int, _ k: Kind) -> Bool {
+    lock.lock(); defer { lock.unlock() }
+    guard let last = sections.lastIndex(where: { $0.wave == w }) else { return false }
+    let at = sections[last].startBar + sections[last].bars
+    if at <= scheduledThrough { return false }
+    let n = 6
+    let shift = n * 4
+    let secs = Double(n) * barSecs
+    for i in notes.indices where notes[i].beat >= at * 4 {
+      notes[i].beat += shift; notes[i].time += secs; notes[i].cueTime += secs
+    }
+    for i in sections.indices where sections[i].startBar >= at { sections[i].startBar += n }
+    fakeBeats = fakeBeats.map { $0 >= at * 4 ? $0 + shift : $0 }
+    sections.insert(Section(name: "再練一次", wave: w, startBar: at, bars: n), at: last + 1)
+    totalBars += n
+    let nextId = (notes.map { $0.id }.max() ?? 0) + 1
+    for (j, r) in [6, 14].enumerated() {
+      let beat = at * 4 + r
+      let t = start + Double(beat) * beatSecs
+      var note = Note(id: nextId + j, beat: beat, kind: k, wave: w, time: t, cueTime: t - Double(Rhythm.lead(k)) * beatSecs)
+      note.practice = true
+      notes.append(note)
+    }
+    // keep the moves in order (the ones already cued or judged are all before `at`, so their places stay)
+    notes.sort { $0.beat < $1.beat }
+    return true
   }
 
   /// a move held through its beat (an open hand kept up since `since`): Perfect for children, Good for adults
@@ -309,7 +405,7 @@ final class Rhythm {
     for i in nextJudge..<notes.count {
       let n = notes[i]
       if n.time > now { break }
-      guard n.grade == nil, n.kind == kind, since <= n.time, now - n.time <= goodWindow else { continue }
+      guard n.grade == nil, n.kind == kind, !n.demo, since <= n.time, now - n.time <= goodWindow else { continue }
       return judge(i, grade: level == .kid ? .perfect : .good, offset: ((since - n.time) * 1000).rounded())
     }
     return nil
@@ -318,6 +414,7 @@ final class Rhythm {
   private func judge(_ i: Int, grade: Grade, offset: Double?) -> Event {
     notes[i].grade = grade
     notes[i].offsetMs = offset
+    if notes[i].practice { return .judged(notes[i], combo: 0) } // shown, not scored
     switch grade {
     case .perfect: perfect += 1; combo += 1
     case .good: good += 1; combo += 1

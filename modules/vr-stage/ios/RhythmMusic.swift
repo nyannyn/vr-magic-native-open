@@ -229,8 +229,8 @@ final class RhythmMusic {
     guard !stopped, nextBar < rhythm.totalBars else { return }
     let i = nextBar
     nextBar += 1
-    let wave = rhythm.sections.last { $0.startBar <= i }?.wave ?? 0
-    let samples = RhythmSynth.bar(index: i, wave: wave, bpm: rhythm.bpm, cues: rhythm.barSounds(i))
+    let bar = rhythm.musicBar(i)
+    let samples = RhythmSynth.bar(index: i, wave: bar.wave, bpm: rhythm.bpm, cues: bar.sounds)
     guard let b = buffer(samples) else { return }
     player.scheduleBuffer(b) { [weak self] in
       self?.queue.async { self?.scheduleNext() }

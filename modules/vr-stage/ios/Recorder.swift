@@ -241,7 +241,8 @@ final class Recorder {
         }
       }
       c.scaleBy(x: 1 / k, y: 1 / k)
-      (stats as NSString).draw(at: CGPoint(x: 8, y: size.height - 26), withAttributes: [
+      let lines = CGFloat(stats.components(separatedBy: "\n").count)
+      (stats as NSString).draw(at: CGPoint(x: 8, y: size.height - 8 - 18 * lines), withAttributes: [
         .font: UIFont.monospacedSystemFont(ofSize: 15, weight: .semibold), .foregroundColor: UIColor.yellow])
     }
   }

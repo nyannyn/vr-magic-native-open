@@ -18,6 +18,7 @@ final class Hud {
     let judge: SKLabelNode
     let combo: SKLabelNode
     let count: SKLabelNode
+    let tip: SKLabelNode
   }
   private var eyes: [Eye] = []
   private let font = "PingFangTC-Semibold"
@@ -81,7 +82,7 @@ final class Hud {
                   shout: label(22, .white),
                   stats: label(9, UIColor(white: 1, alpha: 0.55)),
                   flash: flash, beat: beat, lane: lane, ring: ring, marks: marks,
-                  judge: big(30), combo: big(14), count: big(64))
+                  judge: big(30), combo: big(14), count: big(64), tip: big(16))
     eyes.append(eye)
     return s
   }
@@ -106,6 +107,7 @@ final class Hud {
       e.judge.position = CGPoint(x: 0, y: Hud.ringR + 26)
       e.combo.position = CGPoint(x: 0, y: Hud.ringR + 50)
       e.count.position = CGPoint(x: 0, y: size.height * 0.14)
+      e.tip.position = CGPoint(x: 0, y: Hud.ringR + 78)
     }
   }
 
@@ -128,6 +130,8 @@ final class Hud {
     var judgeColor: UIColor = .white
     var judgeAge: Double = 0
     var combo: Int = 0
+    /// the lesson's words (what to watch, then what to do)
+    var tip: String?
   }
 
   static func color(_ k: Rhythm.Kind) -> UIColor {
@@ -185,6 +189,8 @@ final class Hud {
       } else {
         e.judge.alpha = 0
       }
+      let tt = v.tip ?? ""
+      if e.tip.text != tt { e.tip.text = tt; e.tip.fontColor = UIColor(red: 0.85, green: 0.92, blue: 1, alpha: 1) }
       let ct = v.combo >= 2 ? "\(v.combo) 連擊" : ""
       if e.combo.text != ct { e.combo.text = ct; e.combo.fontColor = UIColor(white: 1, alpha: 0.9) }
     }

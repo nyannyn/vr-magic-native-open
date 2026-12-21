@@ -1083,22 +1083,56 @@ func rhythmTest() {
   for lv in [Rhythm.Level.kid, .adult] {
     let r = Rhythm(level: lv, start: 0)
     let secs = r.endTime - r.start
-    let gaps = zip(r.notes, r.notes.dropFirst()).map { $1.beat - $0.beat }
+    let real = r.notes.filter { !$0.practice }
+    let gaps = zip(real, real.dropFirst()).map { $1.beat - $0.beat }
     let kinds = Set(r.notes.map { $0.kind.rawValue })
     let king = r.notes.filter { $0.wave == 5 }.count
     print(String(format: "rhythm %@: %.0f bpm, %.0f s, %d moves (%d for the king), smallest gap %d beats, kinds %@",
-                 lv.rawValue, r.bpm, secs, r.notes.count, king, gaps.min() ?? 0, kinds.sorted().joined(separator: ",")))
-    if secs < 240 || secs > 330 { aimProblems.append(String(format: "rhythm %@: the round is %.0f s, not about 5 minutes", lv.rawValue, secs)) }
+                 lv.rawValue, r.bpm, secs, real.count, king, gaps.min() ?? 0, kinds.sorted().joined(separator: ",")))
+    if secs < 270 || secs > 420 { aimProblems.append(String(format: "rhythm %@: the round is %.0f s with the lesson, not about 5-6 minutes", lv.rawValue, secs)) }
     if (gaps.min() ?? 0) < 2 { aimProblems.append("rhythm \(lv.rawValue): two moves closer than 2 beats") }
     if kinds.count < 3 || king < 8 { aimProblems.append("rhythm \(lv.rawValue): missing kinds of moves or too few for the king") }
     // each move's build-up never runs into the move before it; waves 1-3 teach one move each; the king fakes
-    let tooClose = zip(r.notes, r.notes.dropFirst()).filter { $1.beat - $0.beat < Rhythm.lead($1.kind) + 1 }.count
+    let tooClose = zip(real, real.dropFirst()).filter { $1.beat - $0.beat < Rhythm.lead($1.kind) + 1 }.count
     let taught = (1...3).map { w in Set(r.notes.filter { $0.wave == w }.map { $0.kind.rawValue }).sorted().joined(separator: "+") }
     print("rhythm \(lv.rawValue): waves 1-3 teach \(taught), king fakes \(r.fakeBeats.count), build-ups running into the move before \(tooClose)")
     if tooClose > 0 { aimProblems.append("rhythm \(lv.rawValue): \(tooClose) build-ups run into the move before") }
     if taught != ["block", "fire", "laser"] { aimProblems.append("rhythm \(lv.rawValue): waves 1-3 teach \(taught)") }
     if r.fakeBeats.isEmpty { aimProblems.append("rhythm \(lv.rawValue): the king never fakes") }
-    if r.barSounds(5).isEmpty && r.barSounds(6).isEmpty && r.barSounds(7).isEmpty { aimProblems.append("rhythm \(lv.rawValue): no pattern sounds in wave 1") }
+    if let w1 = r.sections.first(where: { $0.wave == 1 }), (w1.startBar..<(w1.startBar + 4)).allSatisfy({ r.barSounds($0).isEmpty }) { aimProblems.append("rhythm \(lv.rawValue): no pattern sounds in wave 1") }
+    // the lesson before wave 1: each move shown by the monster once, then two tries, none scored
+    let lesson = r.notes.filter { $0.practice }
+    let w1Beat = (r.sections.first { $0.wave == 1 }?.startBar ?? 0) * 4
+    let shownKinds = lesson.filter { $0.demo }.map { $0.kind.rawValue }
+    print("rhythm \(lv.rawValue) lesson: \(lesson.count) notes (\(shownKinds.joined(separator: ",")) shown first), ends \(w1Beat - (lesson.map { $0.beat }.max() ?? 0)) beats before wave 1, its bars have sounds \(r.barSounds(3).count + r.barSounds(5).count)")
+    if shownKinds != ["block", "fire", "laser"] || lesson.count != 9 { aimProblems.append("rhythm \(lv.rawValue): the lesson has \(lesson.count) notes, shown \(shownKinds)") }
+    if lesson.contains(where: { $0.beat >= w1Beat }) { aimProblems.append("rhythm \(lv.rawValue): the lesson runs into wave 1") }
+  }
+  // the lesson: tries done in time pass it straight away; none done and it plays the tries again twice, then goes on
+  for (who, doIt) in [("a player who copies the monster", true), ("a player who does nothing", false)] {
+    let r = Rhythm(level: .kid, start: 0)
+    var again = 0, passed = 0, failed = 0, scored = 0
+    var t = 0.0
+    var done = Set<Int>()
+    while t < r.endTime + 1 {
+      t += 1.0 / 30
+      if doIt {
+        for n in r.notes where n.practice && !n.demo && !done.contains(n.id) && t >= n.time {
+          done.insert(n.id); _ = r.act(n.kind, at: n.time)
+        }
+      }
+      for e in r.update(t) {
+        if case .lesson(_, let p, let a) = e { if a { again += 1 } else if p { passed += 1 } else { failed += 1 } }
+      }
+      if t > (Double((r.sections.first { $0.wave == 1 }?.startBar ?? 0) * 4) * r.beatSecs) { break }
+    }
+    let res = r.result(t)
+    scored = res.perfect + res.good + res.miss
+    let w1 = r.sections.first { $0.wave == 1 }?.startBar ?? 0
+    print("rhythm lesson, \(who): passed \(passed), again \(again), moved on without \(failed), scored \(scored), wave 1 at bar \(w1)")
+    if doIt && (passed != 3 || again != 0) { aimProblems.append("rhythm lesson: a player doing the moves was asked again (\(passed) passed, \(again) again)") }
+    if !doIt && (again != 6 || failed != 3) { aimProblems.append("rhythm lesson: a player doing nothing got \(again) repeats and \(failed) move-ons, expected 6 and 3") }
+    if scored != 0 { aimProblems.append("rhythm lesson: the lesson was scored") }
   }
   // the music: each kind of bar makes sound of the right length, not clipped
   for (wave, label) in [(0, "count-in"), (1, "wave 1"), (3, "wave 3"), (5, "king"), (-1, "break"), (6, "end")] {
@@ -1144,7 +1178,7 @@ func rhythmTest() {
       r.overlaySKScene = hs
     }
     var sawCount = Set<String>(), sawMarks = 0, sawDue = 0, sawJudge = 0
-    while clockT - t0 < 400 {
+    while clockT - t0 < 600 {
       clockT += 1.0 / 30
       game.update(dt: 1 / 30)
       guard let rh = game.rhythm else { if game.rhythmResult != nil { break } else { continue } }
@@ -1157,7 +1191,9 @@ func rhythmTest() {
         if let m = v.marks.first, m.left > m.approach + 0.05 { aimProblems.append("rhythm overlay: a ring shown too early") }
       }
       for n in rh.notes where !acted.contains(n.id) {
-        let off = offsets[n.id % offsets.count]
+        // the lesson: the monster's own showing is watched, her tries are done on time
+        if n.demo { acted.insert(n.id); continue }
+        let off = n.practice ? 0 : offsets[n.id % offsets.count]
         guard let o = off else { acted.insert(n.id); continue }
         // the camera's picture of the move arrives a little after the move (here 60 ms)
         if clockT >= n.time + o + 0.06 { acted.insert(n.id); game.rhythmTestAct(n.kind, at: n.time + o) }
@@ -1196,7 +1232,7 @@ func rhythmTest() {
     let chart = Rhythm(level: lv, start: 0)
     let pw = lv == .kid ? 0.15 : 0.08, gw = lv == .kid ? 0.30 : 0.17
     var p = 0, g = 0, m = 0
-    for n in chart.notes {
+    for n in chart.notes where !n.practice {
       guard let o = offs[n.id % offs.count] else { m += 1; continue }
       if abs(o) <= pw + 1e-9 { p += 1 } else if abs(o) <= gw + 1e-9 { g += 1 } else { m += 1 }
     }
@@ -1218,8 +1254,10 @@ func rhythmTest() {
   game.update(dt: 1 / 30)
   game.placeTarget(at: simd_float3(0, -1, -1.6))
   game.update(dt: 1 / 30)
-  if let rh = game.rhythm, let n = rh.notes.first(where: { $0.kind == .block }) {
-    while clockT < n.time - 0.05 { clockT += 1.0 / 30; game.update(dt: 1 / 30) }
+  if let rh = game.rhythm, let n = rh.notes.first(where: { $0.kind == .block && !$0.practice }) {
+    // (a lesson played again moves the song later, so its time is read again each step)
+    func due() -> Double { game.rhythm?.notes.first(where: { $0.id == n.id })?.time ?? n.time }
+    while clockT < due() - 0.05 { clockT += 1.0 / 30; game.update(dt: 1 / 30) }
     var h = HandIntent()
     h.palm = true; h.palmAt = simd_float3(0, 0, -0.45); h.palmEdgeAt = simd_float3(0.11, 0, -0.45); h.handAt = h.palmAt; h.handSize = 0.15
     for _ in 0..<4 { clockT += 1.0 / 30; game.hands(h, pictureT: clockT - 0.04); game.update(dt: 1 / 30) }

@@ -1305,7 +1305,10 @@ final class Game {
       return
     }
     // fireball, way 1: a throw (fast hand move; easier right after a fist)
-    if t >= fireCoolUntil, let thrown = throwMove(t) {
+    // not right after a shield (in (35) 12-21 the hand closing 0.2 s after a shield threw a fireball), and in 節奏模式
+    // only when a fireball is due
+    let throwAllowed = rhythm != nil ? wants == .fire : (fireWanted || t - palmLastSeen > 0.3)
+    if throwAllowed, t >= fireCoolUntil, let thrown = throwMove(t) {
       fireCoolUntil = t + Game.fireCooldown
       fistSeenAt = -10
       hideCharge()
@@ -1444,13 +1447,23 @@ final class Game {
       if due == nil && left >= -0.1 && left < r.beatSecs { due = n.kind }
     }
     var v = Hud.RhythmView(marks: marks, beatPhase: t >= r.start ? r.beatPhase(t) : 0, dueKind: due)
-    let b = Int(floor((t - r.start) / r.beatSecs))
+    // 3, 2, 1 before wave 1 (wherever the lesson leaves it)
+    let w1 = r.sections.first { $0.wave == 1 }.map { $0.startBar * 4 } ?? 16
+    let b = Int(floor((t - r.start) / r.beatSecs)) - w1
     switch b {
-    case 13: v.countdown = "3"
-    case 14: v.countdown = "2"
-    case 15: v.countdown = "1"
-    case 16: v.countdown = "開始！"
+    case -3: v.countdown = "3"
+    case -2: v.countdown = "2"
+    case -1: v.countdown = "1"
+    case 0: v.countdown = "開始！"
     default: v.countdown = nil
+    }
+    // the lesson's words over the circle: what the monster shows, then her turn
+    if let n = r.showing(t), n.practice {
+      let words: [Rhythm.Kind: (show: String, you: String)] = [
+        .block: ("看：嘿、嘿、丟 → 落地時張開手", "換你！落地時張開手擋 ✋"),
+        .fire: ("看：呼、呼 → 張大嘴時出招", "換你！握拳 ✊ 再張開"),
+        .laser: ("看：左跳、右跳 → 停住時出招", "換你！停住時比手指 ☝️")]
+      v.tip = n.demo ? words[n.kind]?.show : words[n.kind]?.you
     }
     if t - lastJudgeAt < 0.7 {
       v.judge = lastJudgeText; v.judgeColor = lastJudgeColor; v.judgeAge = t - lastJudgeAt
@@ -1474,10 +1487,42 @@ final class Game {
     }
     guard let r = rhythm else { return }
     mp = Game.maxMp // moves cost nothing here: only the timing counts
+    keepMonsterNear(t)
     // an open hand held up through a bomb beat blocks it (after (34): she kept it open and got a Miss)
     if t - palmLastSeen > 0.3 { palmHeldSince = nil }
     if let since = palmHeldSince, let e = r.held(.block, since: since, now: t) { handle(e, r, t) }
     for e in r.update(t) { handle(e, r, t) }
+  }
+
+  /// 節奏模式 is played by watching the monster, so it stays near and in sight: in (35) 12-21 it ended up 11 m away
+  /// down a hallway, out of sight. When it is over 3.5 m away, or out of view for 1.5 s, it pops back 1.8 m ahead.
+  private var outOfViewSince: Double?
+  private var lastMonsterMove: Double = -10
+  private func keepMonsterNear(_ t: Double) {
+    guard targetPlaced, !target.isHidden, t - lastMonsterMove > 2 else { outOfViewSince = nil; return }
+    let p = target.simdWorldPosition
+    let to = simd_float2(p.x - camPos.x, p.z - camPos.z)
+    let dist = simd_length(to)
+    let fwd = simd_float2(camForward.x, camForward.z)
+    var outOfView = false
+    if dist > 0.05, simd_length(fwd) > 0.05 {
+      outOfView = simd_dot(to / dist, simd_normalize(fwd)) < cos(70 * Float.pi / 180)
+    }
+    if outOfView { if outOfViewSince == nil { outOfViewSince = t } } else { outOfViewSince = nil }
+    let lost = outOfViewSince.map { t - $0 > 1.5 } ?? false
+    guard dist > 3.5 || lost else { return }
+    let f = simd_normalize(simd_float3(camForward.x, 0, camForward.z) + simd_float3(0, 0, -0.0001))
+    var np = camPos + f * 1.8
+    np.y = floorY ?? p.y
+    burst(p + simd_float3(0, 0.05, 0), UIColor(white: 1, alpha: 0.8), count: 120)
+    target.simdPosition = np
+    home = np; goal = nil; restUntil = t + Game.monsterCalmSecs
+    standsOnSurface = false
+    lastGroundCheck = 0
+    burst(np + simd_float3(0, 0.05, 0), UIColor(red: 1, green: 0.7, blue: 0.28, alpha: 1), count: 200)
+    lastMonsterMove = t
+    outOfViewSince = nil
+    onRhythmEvent?("monsterMoved", ["from": Recorder.r2(dist), "why": dist > 3.5 ? "far" : "outOfView"])
   }
 
   private func handle(_ e: Rhythm.Event, _ r: Rhythm, _ t: Double) {
@@ -1489,6 +1534,14 @@ final class Game {
         // a new monster for each wave; the last one is the cutlet king, bigger, with a crown
         setKing(s.wave == 5)
         targetHp = Game.maxHp
+        targetAlive = true
+        bagOn()
+        target.simdPosition = home
+        target.isHidden = false
+        burst(home + simd_float3(0, 0.1, 0), gold, count: 200)
+      } else if s.wave >= 10 && target.isHidden {
+        // the lesson: the monster comes out to show the moves
+        setKing(false)
         targetAlive = true
         bagOn()
         target.simdPosition = home
@@ -1516,8 +1569,9 @@ final class Game {
       heldBomb?.removeFromParentNode(); heldBomb = nil
       throwAt = t
       count("oilBomb")
-      let id = n.id
+      let id = n.id, demo = n.demo
       incomingOilBomb(from: from, secs: secs) { [weak self] in
+        if demo { return true } // the lesson's showing: it bursts on the beat like a blocked bomb
         guard let g = self?.rhythm?.notes.first(where: { $0.id == id })?.grade else { return nil }
         return g != .miss
       }
@@ -1535,12 +1589,13 @@ final class Game {
         hud.flash(.red, strength: 0.2)
         haptic.impactOccurred(intensity: 0.7)
       }
-      if n.grade != .miss {
+      if n.grade != .miss && !n.practice {
         targetHp = Float(r.monsterHealth) * Game.maxHp
         if monsterBagged && targetHp <= Game.maxHp / 2 { shedBag() }
       }
       onRhythmBlip?(n.grade != .miss)
       var o: [String: Any] = ["kind": n.kind.rawValue, "grade": (n.grade ?? .miss).rawValue, "wave": n.wave, "combo": combo]
+      if n.practice { o["practice"] = true }
       if let off = n.offsetMs { o["offsetMs"] = off }
       onRhythmEvent?("beat", o)
     case .waveEnd(let w, let down):
@@ -1553,6 +1608,17 @@ final class Game {
       }
       target.isHidden = true
       onRhythmEvent?("waveEnd", ["wave": w, "defeated": down])
+    case .lesson(let k, let passed, let again):
+      let names: [Rhythm.Kind: String] = [.block: "擋炸彈", .fire: "火球", .laser: "雷射"]
+      if passed {
+        lastJudgeText = "\(names[k] ?? "")學會了！"; lastJudgeColor = gold
+      } else if again {
+        lastJudgeText = "再練一次"; lastJudgeColor = UIColor(red: 0.6, green: 0.8, blue: 1, alpha: 1)
+      } else {
+        lastJudgeText = "沒關係，下一招"; lastJudgeColor = UIColor(white: 0.85, alpha: 1)
+      }
+      lastJudgeAt = t
+      onRhythmEvent?("lesson", ["kind": k.rawValue, "passed": passed, "again": again])
     case .finished(let res):
       rhythmResult = res
       rhythm = nil
@@ -1576,6 +1642,22 @@ final class Game {
 
   /// for the Mac test: what the rhythm overlay shows now
   var rhythmViewNow: Hud.RhythmView? { rhythmView(Game.now()) }
+  /// a line about the beat for the recording's pictures (they have no HUD): the part, the move due, the last
+  /// judgement and the combo
+  var rhythmCaption: String? {
+    let t = Game.now()
+    guard let r = rhythm, let v = rhythmView(t) else { return nil }
+    let emoji: [Rhythm.Kind: String] = [.block: "✋", .fire: "✊", .laser: "☝️"]
+    var parts: [String] = []
+    if let s = r.sections.last(where: { r.start + Double($0.startBar * 4) * r.beatSecs <= t }) { parts.append(s.name) }
+    if let c = v.countdown { parts.append(c) }
+    if let k = v.dueKind { parts.append("該出 \(emoji[k] ?? "")") }
+    if let j = v.judge, v.judgeAge < 1.5 { parts.append(j) }
+    if v.combo >= 2 { parts.append("\(v.combo) 連擊") }
+    if let tip = v.tip { parts.append(tip) }
+    return parts.joined(separator: "｜")
+  }
+  var recordingStats: String { rhythmCaption.map { statsText + "\n" + $0 } ?? statsText }
 
   /// for the Mac test: a move done at `at` without going through the hand pictures
   func rhythmTestAct(_ kind: Rhythm.Kind, at: Double) { rhythmAct(kind, at: at) }
@@ -1699,7 +1781,8 @@ final class Game {
   /// what the HUD says during the song, or nil outside it
   private func rhythmHud(_ t: Double) -> (String, String, UIColor)? {
     if let r = rhythm {
-      let wave = r.currentWave == 5 ? "雞排王" : r.currentWave > 0 ? "第 \(r.currentWave) 波" : "預備"
+      let sec = r.section(at: t)
+      let wave = sec?.name ?? "預備"
       var bars = "\(wave)　分數 \(r.score)　連擊 \(r.combo)"
       if r.multiplier > 1 { bars += " ×\(r.multiplier)" }
       if r.currentWave > 0 && !target.isHidden { bars += "　HP \(Int((r.monsterHealth * 100).rounded()))" }
@@ -1708,7 +1791,8 @@ final class Game {
         let beats = max(0, Int(ceil(left / r.beatSecs - 0.05)))
         return (bars, beats > 0 ? "\(cueText)　\(beats)" : cueText, cueColor)
       }
-      if t < r.start + 12 * r.beatSecs { return (bars, "看下面的圓圈：記號縮到圓圈上就出招", UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1)) }
+      if (sec?.wave ?? 0) >= 10 { return (bars, "教學：先看雞排怪示範，再換你照著做（不計分）", UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1)) }
+      if t < r.start + 8 * r.beatSecs { return (bars, "先教你三招：記號縮到圓圈上就出招", UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1)) }
       return (bars, "記號縮到圓圈上就出招：✋擋　✊→張開火球　☝️雷射", UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1))
     }
     if let res = rhythmResult {
