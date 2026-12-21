@@ -468,9 +468,20 @@ final class Game {
   private var lastGroundCheck: Double = 0
   /// keep its feet on the surface under it as ARKit refines that surface's height (checked twice a second)
   private func followGround(_ t: Double) {
-    guard standsOnSurface, let f = surfaceBelow, t - lastGroundCheck >= 0.5 else { return }
+    guard let f = surfaceBelow, t - lastGroundCheck >= 0.5 else { return }
     lastGroundCheck = t
     let p = target.simdPosition
+    if !standsOnSurface {
+      // put down without a surface under it (she looked straight ahead): once ARKit finds the floor or a table
+      // under it, it steps down onto it ((33) 12-21: it hung in the air)
+      guard let y = f(p + simd_float3(0, 0.15, 0)) else { return }
+      target.simdPosition.y = y
+      home.y = y
+      goal?.y = y
+      standsOnSurface = true
+      count("landed")
+      return
+    }
     guard let y = f(p), abs(y - p.y) < 0.15, abs(y - p.y) > 0.003 else { return }
     target.simdPosition.y = y
     home.y = y
@@ -570,10 +581,13 @@ final class Game {
     say("雞排怪出現了！點一下螢幕可以換位置", secs: 3)
   }
 
-  /// no surface found: float the target 2 m ahead, a bit below the eyes
+  /// no surface found in front: 1.8 m ahead, at the floor's height if ARKit has found the floor, else at a guess
+  /// 1.2 m under the eyes; it steps onto a surface once one is found under it (followGround)
   func placeTargetAhead() {
     let f = simd_normalize(simd_float3(camForward.x, 0, camForward.z) + simd_float3(0, 0, -0.0001))
-    placeTarget(at: camPos + f * 2 - simd_float3(0, 0.5, 0))
+    var p = camPos + f * 1.8
+    p.y = floorY ?? camPos.y - 1.2
+    placeTarget(at: p)
   }
 
   private func hitTarget(_ dmg: Float) {
@@ -1322,7 +1336,9 @@ final class Game {
     }
     if h.palm && t < shieldUntil { moveShield(center: h.palmAt, edge: h.palmEdgeAt) }
     if h.palm {
-      if palmUsed && t - palmUsedAt >= Game.shieldAfterFire { palmUsed = false }
+      // free play: kept open a moment after the fireball, it raises the shield (she asked for that after (22));
+      // 節奏模式: not, the beat asks for each move on its own (a shield 0.25 s after each fireball, (33) 12-21)
+      if palmUsed && rhythm == nil && t - palmUsedAt >= Game.shieldAfterFire { palmUsed = false }
       if votes >= Game.quickNeed && !palmUsed && t >= shieldUntil && t >= shieldCoolUntil {
         let ms = castMs("palm")
         hideCharge()
@@ -1381,7 +1397,38 @@ final class Game {
   private var beamStartedAt: Double = 0
   private var crown: SCNNode?
   private var cueText = "", cueColor = UIColor.white
-  private var lastJudgeText = "", lastJudgeUntil: Double = 0
+  private var lastJudgeText = "", lastJudgeUntil: Double = 0, lastJudgeAt: Double = -10
+  private var lastJudgeColor = UIColor.white
+
+  /// what the rhythm overlay shows now: the coming moves as shrinking rings, the beat, the count-in, the last
+  /// judgement (asked 12-21 after (33): playable by looking alone, with the sound off)
+  private func rhythmView(_ t: Double) -> Hud.RhythmView? {
+    guard let r = rhythm else { return nil }
+    let approach = Double(r.cueBeats + 1) * r.beatSecs
+    var marks: [Hud.RhythmMark] = []
+    var due: Rhythm.Kind?
+    for n in r.notes where n.grade == nil {
+      let left = n.time - t
+      if left < -0.2 { continue }
+      if left > approach { break }
+      if marks.count < 4 { marks.append(Hud.RhythmMark(kind: n.kind, left: left, approach: approach)) }
+      if due == nil && left >= -0.1 && left < r.beatSecs { due = n.kind }
+    }
+    var v = Hud.RhythmView(marks: marks, beatPhase: t >= r.start ? r.beatPhase(t) : 0, dueKind: due)
+    let b = Int(floor((t - r.start) / r.beatSecs))
+    switch b {
+    case 13: v.countdown = "3"
+    case 14: v.countdown = "2"
+    case 15: v.countdown = "1"
+    case 16: v.countdown = "開始！"
+    default: v.countdown = nil
+    }
+    if t - lastJudgeAt < 0.7 {
+      v.judge = lastJudgeText; v.judgeColor = lastJudgeColor; v.judgeAge = t - lastJudgeAt
+    }
+    v.combo = r.combo
+    return v
+  }
 
   private func updateRhythm() {
     let t = Game.now()
@@ -1449,10 +1496,9 @@ final class Game {
       case .good: color = UIColor(red: 0.55, green: 0.95, blue: 0.6, alpha: 1)
       case .miss: color = UIColor(white: 0.7, alpha: 1)
       }
-      var text = (n.grade ?? .miss).rawValue
-      if combo >= 5 { text += "  \(combo) 連擊" }
-      hud.shout(text, color: color, secs: 0.5)
-      lastJudgeText = text; lastJudgeUntil = t + 0.6
+      let text = (n.grade ?? .miss).rawValue
+      // shown big over the circle by the rhythm overlay (rhythmView)
+      lastJudgeText = text; lastJudgeUntil = t + 0.6; lastJudgeColor = color; lastJudgeAt = t
       if n.grade == .miss && n.kind == .block {
         hud.flash(.red, strength: 0.2)
         haptic.impactOccurred(intensity: 0.7)
@@ -1495,6 +1541,9 @@ final class Game {
     guard let r = rhythm, let e = r.act(kind, at: at) else { return }
     handle(e, r, Game.now())
   }
+
+  /// for the Mac test: what the rhythm overlay shows now
+  var rhythmViewNow: Hud.RhythmView? { rhythmView(Game.now()) }
 
   /// for the Mac test: a move done at `at` without going through the hand pictures
   func rhythmTestAct(_ kind: Rhythm.Kind, at: Double) { rhythmAct(kind, at: at) }
@@ -1582,8 +1631,8 @@ final class Game {
         let beats = max(0, Int(ceil(left / r.beatSecs - 0.05)))
         return (bars, beats > 0 ? "\(cueText)　\(beats)" : cueText, cueColor)
       }
-      if t < r.start { return (bars, "跟著拍子做：張手擋炸彈、握拳張開丟火球、比手指雷射", UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1)) }
-      return (bars, t < lastJudgeUntil ? lastJudgeText : "聽提示音，在拍子上出招", UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1))
+      if t < r.start + 12 * r.beatSecs { return (bars, "看下面的圓圈：記號縮到圓圈上就出招", UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1)) }
+      return (bars, "記號縮到圓圈上就出招：✋擋　✊→張開火球　☝️雷射", UIColor(red: 0.81, green: 0.88, blue: 1, alpha: 1))
     }
     if let res = rhythmResult {
       return ("結束　分數 \(res.score)　打倒 \(res.defeated) 隻", Game.resultLine(res), UIColor(red: 1, green: 0.83, blue: 0.42, alpha: 1))
@@ -1596,6 +1645,7 @@ final class Game {
     rig.simdTransform = camera
     if mp < Game.maxMp && !beamOn { mp = min(Game.maxMp, mp + Game.mpPerSec * dt) }
     updateRhythm()
+    hud.rhythm(rhythmView(Game.now()))
     updateTarget()
     moveMonster(dt)
     updateBags()

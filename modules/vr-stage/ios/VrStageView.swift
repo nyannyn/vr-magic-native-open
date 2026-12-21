@@ -33,6 +33,8 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     }
   }
   private var music: RhythmMusic?
+  /// how the last fireball's surface was found: "plane" (one ARKit has found) or "estimated" (a guess on the spot)
+  private var lastHitBy = ""
 
   /// ARKit's own view: runs the session and keeps the camera picture and camera in the shared scene up to date.
   /// It sits under leftEye and is only seen when the scene has no camera picture of its own (see arShowsLeft).
@@ -63,6 +65,9 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   /// tracking good this long, head still this long (under `stillDegPerSec`), and a floor or table found;
   /// with no surface after `noSurfaceSecs` of good tracking the target goes 2 m ahead
   static let trackedSecs: Double = 1.0, stillSecs: Double = 0.5, stillDegPerSec: Float = 25, noSurfaceSecs: Double = 6
+  /// with no floor or table found, how long it keeps asking her to look down before putting it out at a guess
+  static let lookDownSecs: Double = 10
+  private var lastPlaceTry: Double = 0
   private lazy var ciContext = CIContext(options: [.cacheIntermediates: false])
   private let bgQueue = DispatchQueue(label: "vrstage.rightbg", qos: .userInitiated)
   private var recorder: Recorder?
@@ -211,9 +216,13 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     }
     // where a fireball that misses strikes the room: ARKit finds the first surface along its line, from the planes
     // it has found and the ones it can make out on the spot (with a LiDAR phone, from real depth)
+    // Without LiDAR ARKit's on-the-spot guesses at walls can be far off, and the mark then hangs in the air
+    // ((33) 12-21: surface=wall with no wall found): there only surfaces it has really found count.
+    let hasDepth = ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth)
     game.surfaceHit = { [weak self] from, dir, far in
       guard let self = self else { return nil }
-      for allow in [ARRaycastQuery.Target.existingPlaneGeometry, .estimatedPlane] {
+      let kinds: [ARRaycastQuery.Target] = hasDepth ? [.existingPlaneGeometry, .estimatedPlane] : [.existingPlaneGeometry]
+      for allow in kinds {
         let q = ARRaycastQuery(origin: from, direction: dir, allowing: allow, alignment: .any)
         let hits = self.left.session.raycast(q).filter {
           let p = simd_float3($0.worldTransform.columns.3.x, $0.worldTransform.columns.3.y, $0.worldTransform.columns.3.z)
@@ -221,6 +230,7 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
           return d > 0.15 && d < far
         }
         if let h = hits.first {
+          self.lastHitBy = allow == .existingPlaneGeometry ? "plane" : "estimated"
           let c = h.worldTransform.columns
           return (simd_float3(c.3.x, c.3.y, c.3.z), simd_float3(c.1.x, c.1.y, c.1.z))
         }
@@ -239,7 +249,11 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
       return ys.max()
     }
     game.onImpact = { [weak self] info in
-      DispatchQueue.main.async { self?.recorder?.event("fireImpact", info) }
+      guard let self = self else { return }
+      var o = info
+      if (info["way"] as? String) == "surface" { o["by"] = self.lastHitBy }
+      o["lidar"] = hasDepth
+      DispatchQueue.main.async { self.recorder?.event("fireImpact", o) }
     }
 
     // leaving the app ends the play, so its video is closed and saved; coming back starts a new one
@@ -927,9 +941,13 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
       game.placeTarget(at: h.p, onSurface: true)
       // a surface closer than 1 m moves the target back, so both are logged
       o["on"] = h.kind; o["surface"] = Recorder.r2(h.d)
+    } else if game.floorY == nil && trackedFor < VrStageView.lookDownSecs {
+      // no floor or table found yet: ask her to look down instead of hanging it in the air, and try again soon
+      game.say("低頭看一下地板或桌面，雞排怪要站在上面", secs: 1.2)
+      return
     } else {
       game.placeTargetAhead()
-      o["on"] = "ahead"
+      o["on"] = game.floorY == nil ? "ahead" : "aheadOnFloor"
     }
     o["distance"] = Recorder.r2(game.targetDistance ?? 0)
     recorder?.event("target", o)
@@ -948,7 +966,8 @@ final class VrStageView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     lastLook = (t, f)
     guard let tr = trackedSince, let st = stillSince,
           t - tr >= VrStageView.trackedSecs, t - st >= VrStageView.stillSecs,
-          planeCount > 0 || t - tr >= VrStageView.noSurfaceSecs else { return }
+          planeCount > 0 || t - tr >= VrStageView.noSurfaceSecs, t - lastPlaceTry >= 0.5 else { return }
+    lastPlaceTry = t
     placeAtCenter(trackedFor: t - tr)
   }
 

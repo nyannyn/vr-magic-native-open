@@ -1130,10 +1130,25 @@ func rhythmTest() {
     var savedFire = false, savedKing = false
     let r = pictures ? SCNRenderer(device: device, options: nil) : nil
     r?.scene = game.scene; r?.pointOfView = cam
+    if let r = r {
+      // the text and the rhythm overlay over the picture, as on the phone
+      let hs = game.hud.makeScene()
+      game.hud.layout(size: CGSize(width: 480, height: 360))
+      r.overlaySKScene = hs
+    }
+    var sawCount = Set<String>(), sawMarks = 0, sawDue = 0, sawJudge = 0
     while clockT - t0 < 400 {
       clockT += 1.0 / 30
       game.update(dt: 1 / 30)
       guard let rh = game.rhythm else { if game.rhythmResult != nil { break } else { continue } }
+      if let v = game.rhythmViewNow {
+        if let c = v.countdown { sawCount.insert(c) }
+        if !v.marks.isEmpty { sawMarks += 1 }
+        if v.dueKind != nil { sawDue += 1 }
+        if v.judge != nil { sawJudge += 1 }
+        // a ring shows from 3 beats before its move and is at the circle (left about 0) on the beat
+        if let m = v.marks.first, m.left > m.approach + 0.05 { aimProblems.append("rhythm overlay: a ring shown too early") }
+      }
       for n in rh.notes where !acted.contains(n.id) {
         let off = offsets[n.id % offsets.count]
         guard let o = off else { acted.insert(n.id); continue }
@@ -1157,6 +1172,9 @@ func rhythmTest() {
       }
     }
     if !started { aimProblems.append("rhythm \(lv.rawValue): the song never started") }
+    print("rhythm \(lv.rawValue) overlay: countdown \(sawCount.sorted()), frames with rings \(sawMarks), with the beat due \(sawDue), with a judgement \(sawJudge)")
+    if sawCount != ["1", "2", "3", "開始！"] { aimProblems.append("rhythm overlay: count-in shown \(sawCount.sorted())") }
+    if sawMarks < 300 || sawDue < 50 || sawJudge < 50 { aimProblems.append("rhythm overlay: rings, beat or judgements hardly shown") }
     return (game.rhythmResult, log, clockT - t0)
   }
   // 小朋友: Perfect within 150 ms, Good within 300 ms
